@@ -16,9 +16,22 @@ import { getGoogleMapsApiKey } from './lib/googleMaps'
 import { consumeEmailVerificationFromUrl } from './lib/supabase'
 import { confirmBoostCheckout, restoreProfileByAuthToken } from './utils/profileStorage'
 import { PENDING_RESTORE_SESSION_KEY } from './components/RestoreProfileModal'
+import { exchangeSupabaseSessionForAdminToken, fetchAdminStatus } from './utils/adminSession'
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<string>('discover')
+  const [activeTab, setActiveTab] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search)
+      if (
+        window.location.pathname.toLowerCase() === '/admin' ||
+        params.get('admin') === '1' ||
+        window.location.hash.toLowerCase() === '#admin'
+      ) {
+        return 'admin'
+      }
+    }
+    return 'discover'
+  })
   const [selectedChatRecipientId, setSelectedChatRecipientId] = useState<string>('')
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState<boolean>(false)
   const [boostBanner, setBoostBanner] = useState<{ ok: boolean; text: string } | null>(null)
@@ -52,12 +65,22 @@ export default function App() {
       }
 
       if (res.verified && res.accessToken && (pendingRestore || !hasDraft)) {
+        const status = await fetchAdminStatus()
+        const adminExchanged = await exchangeSupabaseSessionForAdminToken(status.adminEmail)
         const restored = await restoreProfileByAuthToken(res.accessToken)
         if (!active) return
         if (restored.ok && restored.profile) {
           setBoostBanner({
             ok: true,
             text: `Welcome back, ${restored.profile.full_name}! Your profile has been restored on this device.`,
+          })
+          setActiveTab('myprofile')
+          return
+        }
+        if (adminExchanged.ok) {
+          setBoostBanner({
+            ok: true,
+            text: 'Admin session verified! Open My Profile for moderation or Messages for the Safety Reports Inbox.',
           })
           setActiveTab('myprofile')
           return
@@ -184,7 +207,9 @@ export default function App() {
         {activeTab === 'safety' && <Safety onBack={() => setActiveTab('discover')} />}
         {activeTab === 'privacy' && <Privacy onBack={() => setActiveTab('discover')} />}
         {activeTab === 'delete' && <DeleteData onBack={() => setActiveTab('discover')} />}
-        {activeTab === 'admin' && <Admin onBack={() => setActiveTab('discover')} />}
+        {activeTab === 'admin' && (
+          <Admin onBack={() => setActiveTab('discover')} onOpenInbox={() => setActiveTab('chat')} />
+        )}
       </main>
 
       <footer className="bg-white border-t border-rose-100 py-8 px-4 sm:px-6 lg:px-8 mt-16 text-center text-xs text-gray-500">
@@ -229,9 +254,6 @@ export default function App() {
             </button>
             <button onClick={() => setActiveTab('privacy')} className="hover:text-rose-700 transition">
               POPIA Privacy
-            </button>
-            <button onClick={() => setActiveTab('admin')} className="hover:text-rose-700 transition">
-              Admin
             </button>
           </div>
         </div>

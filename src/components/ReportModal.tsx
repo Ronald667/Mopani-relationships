@@ -5,6 +5,7 @@ import {
   hydrateSupabaseFromServerConfig,
   supabase,
 } from '@/lib/supabase'
+import { getActiveProfileId } from '@/utils/profileStorage'
 
 interface ReportModalProps {
   isOpen: boolean
@@ -25,43 +26,50 @@ export function ReportModal({ isOpen, onClose, reportedId, reportedName }: Repor
 
     setSubmitting(true)
     try {
-      await hydrateSupabaseFromServerConfig()
+      const reporterId = getActiveProfileId() || undefined
       let saved = false
 
-      if (hasDirectClientSupabase()) {
-        const { error } = await supabase.from('reports').insert([
-          {
+      try {
+        const res = await fetch('/api/reports', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
             reported_id: reportedId,
+            reporter_id: reporterId,
             reason: reason.trim(),
-          },
-        ])
-        saved = !error
+          }),
+        })
+        const json = (await res.json().catch(() => ({}))) as { ok?: boolean }
+        saved = Boolean(res.ok && json.ok)
+      } catch {
+        saved = false
       }
 
       if (!saved) {
-        try {
-          const res = await fetch('/api/reports', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
+        await hydrateSupabaseFromServerConfig()
+        if (hasDirectClientSupabase()) {
+          const { error } = await supabase.from('reports').insert([
+            {
               reported_id: reportedId,
               reason: reason.trim(),
-            }),
-          })
-          const json = (await res.json().catch(() => ({}))) as { ok?: boolean }
-          saved = Boolean(res.ok && json.ok)
-        } catch {
-          saved = false
+            },
+          ])
+          saved = !error
         }
       }
 
       if (!saved) {
         const existingReports = JSON.parse(localStorage.getItem('mopani_reports') || '[]')
-        existingReports.push({ reported_id: reportedId, reason, created_at: new Date().toISOString() })
+        existingReports.push({
+          reported_id: reportedId,
+          reported_name: reportedName,
+          reason: reason.trim(),
+          created_at: new Date().toISOString(),
+        })
         localStorage.setItem('mopani_reports', JSON.stringify(existingReports))
       }
 
-      alert(`Report submitted for ${reportedName}. Our admin safety team will review within 24 hours.`)
+      alert(`Report submitted for ${reportedName}. It has been reserved in the admin Safety Inbox for review.`)
       setReason('')
       onClose()
     } catch (err: any) {

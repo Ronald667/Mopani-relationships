@@ -27,8 +27,15 @@ import {
   Plus,
   Trash2,
   KeyRound,
+  Inbox,
 } from 'lucide-react'
 import type { LocalEvent } from '@/components/LocalEventsSection'
+import {
+  clearStoredAdminToken,
+  exchangeSupabaseSessionForAdminToken,
+  getStoredAdminToken,
+  setStoredAdminToken,
+} from '@/utils/adminSession'
 
 interface AdminProfileRecord extends Profile {
   signed_selfie_url?: string
@@ -40,10 +47,31 @@ interface ReportRecord {
   reported_id: string
   reason: string
   created_at?: string
+  reported_name?: string
+  reported_village?: string
+  reported_municipality?: string
+  reported_photo_url?: string
+  reported_is_banned?: boolean
 }
 
-export function Admin({ onBack }: { onBack: () => void }) {
-  const [adminToken, setAdminToken] = useState<string>('')
+export function Admin({
+  onBack,
+  embedded = false,
+  onOpenInbox,
+}: {
+  onBack: () => void
+  embedded?: boolean
+  onOpenInbox?: () => void
+}) {
+  const [adminToken, setAdminTokenState] = useState<string>(() => getStoredAdminToken())
+  const setAdminToken = useCallback((token: string) => {
+    setAdminTokenState(token)
+    if (token) {
+      setStoredAdminToken(token)
+    } else {
+      clearStoredAdminToken()
+    }
+  }, [])
   const [adminEmailLabel, setAdminEmailLabel] = useState<string>('phasharonny@gmail.com')
   const [setupRequired, setSetupRequired] = useState<boolean>(false)
   const [checkingAuthStatus, setCheckingAuthStatus] = useState<boolean>(true)
@@ -104,6 +132,13 @@ export function Admin({ onBack }: { onBack: () => void }) {
           setEmailInput(json.adminEmail)
         }
         setSetupRequired(Boolean(json.setupRequired))
+
+        if (!getStoredAdminToken() && json.adminEmail) {
+          const exchanged = await exchangeSupabaseSessionForAdminToken(json.adminEmail)
+          if (active && exchanged.ok && exchanged.token) {
+            setAdminToken(exchanged.token)
+          }
+        }
       } catch {
         // ignore offline status check
       } finally {
@@ -114,7 +149,7 @@ export function Admin({ onBack }: { onBack: () => void }) {
     return () => {
       active = false
     }
-  }, [])
+  }, [setAdminToken])
 
   const loadAdminData = useCallback(async (token: string) => {
     if (!token) return
@@ -191,7 +226,7 @@ export function Admin({ onBack }: { onBack: () => void }) {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [setAdminToken])
 
   useEffect(() => {
     if (adminToken) {
@@ -546,8 +581,8 @@ export function Admin({ onBack }: { onBack: () => void }) {
 
   if (!adminToken) {
     return (
-      <div className="max-w-md mx-auto px-4 py-16">
-        <BackButton onClick={onBack} label="Back to Discover" />
+      <div className={embedded ? 'max-w-md mx-auto py-6' : 'max-w-md mx-auto px-4 py-16'}>
+        {!embedded && <BackButton onClick={onBack} label="Back to Discover" />}
         <div className="bg-white rounded-3xl p-8 shadow-xl border border-rose-100 space-y-5">
           <div className="text-center space-y-3">
             <div className="w-14 h-14 bg-rose-900 text-white rounded-2xl flex items-center justify-center mx-auto shadow-md">
@@ -722,8 +757,8 @@ export function Admin({ onBack }: { onBack: () => void }) {
   const displayedProfiles = activeTab === 'pending' ? pendingList : allActiveList
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-      <BackButton onClick={onBack} label="Back to Discover" />
+    <div className={embedded ? 'space-y-6' : 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8'}>
+      {!embedded && <BackButton onClick={onBack} label="Back to Discover" />}
 
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-8">
         <div>
@@ -752,6 +787,18 @@ export function Admin({ onBack }: { onBack: () => void }) {
             >
               Lock Admin
             </button>
+            {onOpenInbox && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={onOpenInbox}
+                  className="text-amber-700 hover:text-amber-900 font-semibold underline inline-flex items-center gap-1"
+                >
+                  <Inbox className="w-3 h-3" /> Reports Inbox ({reportsList.length})
+                </button>
+              </>
+            )}
           </div>
           <h1 className="text-2xl sm:text-3xl font-black text-gray-900 flex items-center gap-2">
             <ShieldCheck className="w-7 h-7 text-rose-600" /> Admin Safety &amp; Verification
@@ -1295,29 +1342,65 @@ export function Admin({ onBack }: { onBack: () => void }) {
         </div>
       ) : (
         <div className="space-y-4">
-          {reportsList.map((r, i) => (
-            <div
-              key={i}
-              className="bg-white rounded-2xl p-5 border border-amber-200 shadow-sm flex items-start justify-between gap-4"
-            >
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="text-amber-800 font-bold flex items-center gap-1">
-                    <AlertTriangle className="w-3.5 h-3.5" /> Reported ID: {r.reported_id}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-gray-400">
-                    {new Date(r.created_at || Date.now()).toLocaleString()}
-                  </span>
-                </div>
-                <p className="text-sm text-gray-800 font-medium mt-2">Reason: "{r.reason}"</p>
+          {onOpenInbox && (
+            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-amber-950">
+                <strong>Every report is reserved in your Inbox.</strong> You can also review all {reportsList.length} safety reports inside Messages.
               </div>
               <button
-                onClick={() => void banProfile(r.reported_id)}
-                className="min-h-[40px] bg-red-600 text-white px-4 py-2 rounded-xl text-xs font-semibold hover:bg-red-700 transition shadow-sm whitespace-nowrap"
+                type="button"
+                onClick={onOpenInbox}
+                className="min-h-[38px] bg-amber-600 hover:bg-amber-700 text-white font-bold px-3.5 py-2 rounded-xl text-xs transition inline-flex items-center gap-1.5"
               >
-                Ban Reported User
+                <Inbox className="w-3.5 h-3.5" /> Open Reports in Inbox
               </button>
+            </div>
+          )}
+          {reportsList.map((r, i) => (
+            <div
+              key={r.id || i}
+              className="bg-white rounded-2xl p-5 border border-amber-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+            >
+              <div className="flex items-start gap-3">
+                <ProfileAvatar
+                  src={r.reported_photo_url || ''}
+                  name={r.reported_name || r.reported_id}
+                  className="w-11 h-11 rounded-full shrink-0 border border-amber-200"
+                  textSizeClass="text-xs"
+                />
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-amber-800 font-bold flex items-center gap-1">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      {r.reported_name ? `${r.reported_name}` : `Reported ID: ${r.reported_id}`}
+                    </span>
+                    {r.reported_village && (
+                      <span className="text-gray-500">
+                        · {r.reported_village}, {r.reported_municipality}
+                      </span>
+                    )}
+                    {r.reported_is_banned && (
+                      <span className="bg-red-100 text-red-700 font-bold px-2 py-0.5 rounded-full text-[10px]">
+                        Banned
+                      </span>
+                    )}
+                    <span aria-hidden="true">·</span>
+                    <span className="text-gray-400">
+                      {new Date(r.created_at || Date.now()).toLocaleString()}
+                    </span>
+                  </div>
+                  <p className="text-sm text-gray-800 font-medium mt-1">Reason: "{r.reason}"</p>
+                  <p className="text-[11px] font-mono text-gray-400">ID: {r.reported_id}</p>
+                </div>
+              </div>
+              {!r.reported_is_banned && (
+                <button
+                  onClick={() => void banProfile(r.reported_id)}
+                  className="min-h-[40px] bg-red-600 text-white px-4 py-2 rounded-xl text-xs font-semibold hover:bg-red-700 transition shadow-sm whitespace-nowrap self-start sm:self-center"
+                >
+                  Ban Reported User
+                </button>
+              )}
             </div>
           ))}
         </div>

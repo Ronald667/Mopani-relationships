@@ -33,7 +33,15 @@ import {
   isProfileIdentityVerified,
   markThreadAsSeen,
   normalizePhone,
+  updateProfileModerationStatus,
 } from '@/utils/profileStorage'
+import {
+  clearStoredAdminToken,
+  exchangeSupabaseSessionForAdminToken,
+  fetchAdminStatus,
+  getStoredAdminToken,
+  setStoredAdminToken,
+} from '@/utils/adminSession'
 import {
   MessageCircle,
   Send,
@@ -50,6 +58,10 @@ import {
   Search,
   AlertCircle,
   BadgeCheck,
+  AlertTriangle,
+  ShieldCheck,
+  Ban,
+  RefreshCw,
 } from 'lucide-react'
 
 interface Conversation {
@@ -66,6 +78,19 @@ interface Conversation {
   unreadCount: number
 }
 
+interface InboxReportRecord {
+  id?: string
+  reported_id: string
+  reason: string
+  created_at?: string
+  reported_name?: string
+  reported_village?: string
+  reported_municipality?: string
+  reported_photo_url?: string
+  reported_is_banned?: boolean
+}
+
+const ADMIN_REPORTS_INBOX_ID = '__admin_reports_inbox__'
 const MAX_CHAT_FILE_BYTES = 15 * 1024 * 1024
 
 function formatMessageTime(iso: string): string {
@@ -98,6 +123,23 @@ export function Chat({
   const [showSharedFiles, setShowSharedFiles] = useState(false)
   const [loadingThreads, setLoadingThreads] = useState(true)
   const [verifyModalOpen, setVerifyModalOpen] = useState(false)
+  const [adminEmail, setAdminEmail] = useState('phasharonny@gmail.com')
+  const [adminToken, setAdminTokenState] = useState(() => getStoredAdminToken())
+  const [inboxReports, setInboxReports] = useState<InboxReportRecord[]>([])
+  const [loadingReports, setLoadingReports] = useState(false)
+  const [reportsError, setReportsError] = useState('')
+  const [adminPasscodeInput, setAdminPasscodeInput] = useState('')
+  const [unlockingAdmin, setUnlockingAdmin] = useState(false)
+  const [banningReportId, setBanningReportId] = useState('')
+
+  const setAdminToken = useCallback((token: string) => {
+    setAdminTokenState(token)
+    if (token) {
+      setStoredAdminToken(token)
+    } else {
+      clearStoredAdminToken()
+    }
+  }, [])
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -109,6 +151,12 @@ export function Chat({
   }, [activeChatId])
 
   const activeSenderProfile = myProfiles.find((p) => p.id === senderProfileId) || myProfiles[0] || null
+  const isAdminInboxEligible = Boolean(
+    adminToken ||
+      (activeSenderProfile?.email &&
+        adminEmail &&
+        activeSenderProfile.email.trim().toLowerCase() === adminEmail.trim().toLowerCase())
+  )
 
   const buildConversations = useCallback(async (currentSenderId: string, preferredChatId?: string) => {
     if (!currentSenderId) {
@@ -253,7 +301,119 @@ export function Chat({
     const activeId = getActiveProfileId()
     setSenderProfileId(activeId)
     buildConversations(activeId, initialChatId)
-  }, [initialChatId, buildConversations])
+    void fetchAdminStatus().then(async (status) => {
+      setAdminEmail(status.adminEmail)
+      if (!getStoredAdminToken()) {
+        const exchanged = await exchangeSupabaseSessionForAdminToken(status.adminEmail)
+        if (exchanged.ok && exchanged.token) {
+          setAdminToken(exchanged.token)
+        }
+      }
+    })
+  }, [initialChatId, buildConversations, setAdminToken])
+
+  const loadInboxReports = useCallback(
+    async (token: string) => {
+      if (!token) return
+      setLoadingReports(true)
+      setReportsError('')
+      try {
+        const res = await fetch('/api/admin/reports', {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean
+          reports?: InboxReportRecord[]
+          error?: string
+        }
+        if (res.status === 401) {
+          setAdminToken('')
+          setReportsError('Admin session expired. Please unlock to view reports.')
+          return
+        }
+        if (!res.ok || !json.ok) {
+          setReportsError(json.error || 'Could not load safety reports.')
+          return
+        }
+        let localReports: InboxReportRecord[] = []
+        try {
+          localReports = JSON.parse(localStorage.getItem('mopani_reports') || '[]') as InboxReportRecord[]
+        } catch {
+          localReports = []
+        }
+        setInboxReports([...(json.reports || []), ...localReports])
+      } catch {
+        setReportsError('Network error loading safety reports.')
+      } finally {
+        setLoadingReports(false)
+      }
+    },
+    [setAdminToken]
+  )
+
+  useEffect(() => {
+    if (adminToken) {
+      void loadInboxReports(adminToken)
+    }
+  }, [adminToken, loadInboxReports])
+
+  useEffect(() => {
+    if (!initialChatId && !activeChatId && isAdminInboxEligible && !loadingThreads) {
+      setActiveChatId(ADMIN_REPORTS_INBOX_ID)
+    }
+  }, [initialChatId, activeChatId, isAdminInboxEligible, loadingThreads])
+
+  const handleUnlockReportsInbox = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!adminPasscodeInput.trim() || unlockingAdmin) return
+    setUnlockingAdmin(true)
+    setReportsError('')
+    try {
+      const res = await fetch('/api/admin/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: adminEmail, passcode: adminPasscodeInput }),
+      })
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean
+        token?: string
+        error?: string
+      }
+      if (!res.ok || !json.ok || !json.token) {
+        setReportsError(json.error || 'Invalid admin password.')
+        return
+      }
+      setAdminPasscodeInput('')
+      setAdminToken(json.token)
+    } finally {
+      setUnlockingAdmin(false)
+    }
+  }
+
+  const handleBanReportedUserFromInbox = async (reportedId: string) => {
+    if (!adminToken || banningReportId) return
+    setBanningReportId(reportedId)
+    try {
+      const res = await fetch('/api/admin/moderate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ profileId: reportedId, action: 'ban' }),
+      })
+      if (res.ok) {
+        updateProfileModerationStatus(reportedId, { is_banned: true })
+        setInboxReports((prev) =>
+          prev.map((r) =>
+            r.reported_id === reportedId ? { ...r, reported_is_banned: true } : r
+          )
+        )
+      }
+    } finally {
+      setBanningReportId('')
+    }
+  }
 
   const loadActiveThread = useCallback(async (currentSenderId: string, peerId: string) => {
     if (!currentSenderId || !peerId) {
@@ -318,7 +478,7 @@ export function Chat({
   }, [])
 
   useEffect(() => {
-    if (!senderProfileId || !activeChatId) {
+    if (!senderProfileId || !activeChatId || activeChatId === ADMIN_REPORTS_INBOX_ID) {
       setMessages([])
       return
     }
@@ -615,7 +775,7 @@ export function Chat({
     }
   }
 
-  if (myProfiles.length === 0 || !activeSenderProfile) {
+  if ((myProfiles.length === 0 || !activeSenderProfile) && !adminToken) {
     return (
       <div className="max-w-xl mx-auto px-4 py-16">
         <BackButton onClick={onBack} label="Back to Discover" />
@@ -638,7 +798,7 @@ export function Chat({
     )
   }
 
-  if (!isProfileEmailVerified(activeSenderProfile)) {
+  if (activeSenderProfile && !isProfileEmailVerified(activeSenderProfile) && !adminToken) {
     return (
       <div className="max-w-xl mx-auto px-4 py-16">
         <BackButton onClick={onBack} label="Back to Discover" />
@@ -707,23 +867,41 @@ export function Chat({
               <p className="text-xs text-gray-500">Real-time chat & file sharing with app users</p>
             </div>
 
-            <div className="bg-rose-50/70 border border-rose-100 rounded-xl p-2.5 flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-[10px] font-bold uppercase tracking-wider text-rose-700">
-                  Chatting As
-                </p>
-                <p className="text-xs font-bold text-gray-900 truncate">
-                  {activeSenderProfile.full_name} ({activeSenderProfile.village})
-                </p>
+            {activeSenderProfile ? (
+              <div className="bg-rose-50/70 border border-rose-100 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-rose-700">
+                    Chatting As
+                  </p>
+                  <p className="text-xs font-bold text-gray-900 truncate">
+                    {activeSenderProfile.full_name} ({activeSenderProfile.village})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onGoMyProfile}
+                  className="text-[11px] font-semibold text-rose-700 hover:underline shrink-0"
+                >
+                  My Profile
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={onGoMyProfile}
-                className="text-[11px] font-semibold text-rose-700 hover:underline shrink-0"
-              >
-                My Profile
-              </button>
-            </div>
+            ) : (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-amber-800">
+                    Admin Inbox
+                  </p>
+                  <p className="text-xs font-bold text-gray-900 truncate">{adminEmail}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onGoMyProfile}
+                  className="text-[11px] font-semibold text-rose-700 hover:underline shrink-0"
+                >
+                  Admin Panel
+                </button>
+              </div>
+            )}
 
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-2.5" />
@@ -738,6 +916,43 @@ export function Chat({
           </div>
 
           <div className="flex-1 overflow-y-auto divide-y divide-gray-100">
+            {isAdminInboxEligible && (
+              <div
+                onClick={() => {
+                  setActiveChatId(ADMIN_REPORTS_INBOX_ID)
+                  setShowSharedFiles(false)
+                }}
+                className={`p-4 flex items-center gap-3 cursor-pointer transition border-l-4 ${
+                  activeChatId === ADMIN_REPORTS_INBOX_ID
+                    ? 'bg-amber-50/90 border-amber-500 ring-1 ring-inset ring-amber-200'
+                    : 'bg-amber-50/35 border-amber-400 hover:bg-amber-50'
+                }`}
+              >
+                <div className="w-12 h-12 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center shrink-0 border border-amber-200">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex justify-between items-baseline mb-1 gap-2">
+                    <h3 className="text-sm font-bold text-gray-900 truncate">
+                      Safety Reports Inbox
+                    </h3>
+                    <span className="text-[10px] font-bold uppercase text-amber-800 shrink-0">
+                      Reserved
+                    </span>
+                  </div>
+                  <p className="text-xs text-gray-600 truncate">
+                    {adminToken
+                      ? `${inboxReports.length} reserved safety report${inboxReports.length === 1 ? '' : 's'}`
+                      : 'Tap to unlock & review all member reports'}
+                  </p>
+                </div>
+                {inboxReports.length > 0 && (
+                  <span className="bg-amber-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 tabular-nums">
+                    {inboxReports.length}
+                  </span>
+                )}
+              </div>
+            )}
             {loadingThreads ? (
               <div className="p-6 text-center text-xs text-gray-400">Loading private chats...</div>
             ) : filteredConversations.length === 0 ? (
@@ -793,7 +1008,146 @@ export function Chat({
         </div>
 
         <div className="md:col-span-2 flex flex-col bg-white min-h-0">
-          {activeConversation ? (
+          {activeChatId === ADMIN_REPORTS_INBOX_ID && isAdminInboxEligible ? (
+            <>
+              <div className="p-4 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2 bg-amber-50/50 shadow-xs">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center shrink-0 border border-amber-200">
+                    <ShieldCheck className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-gray-900">Safety Reports Inbox</h3>
+                    <p className="text-[11px] text-amber-800 font-medium">
+                      Every member safety report is reserved here permanently for review
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {adminToken && (
+                    <button
+                      type="button"
+                      disabled={loadingReports}
+                      onClick={() => void loadInboxReports(adminToken)}
+                      className="text-xs font-semibold px-3 py-2 rounded-xl border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 transition flex items-center gap-1.5"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${loadingReports ? 'animate-spin' : ''}`} />
+                      Refresh
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onGoMyProfile}
+                    className="text-xs font-bold px-3.5 py-2 rounded-xl bg-gray-900 hover:bg-black text-white transition flex items-center gap-1.5"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
+                    Admin Dashboard
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-5 bg-gray-50/50 space-y-3">
+                {!adminToken ? (
+                  <form
+                    onSubmit={handleUnlockReportsInbox}
+                    className="max-w-sm mx-auto my-8 bg-white rounded-2xl p-6 border border-amber-200 shadow-sm space-y-3"
+                  >
+                    <h4 className="text-sm font-bold text-gray-900 flex items-center gap-2">
+                      <Lock className="w-4 h-4 text-amber-600" /> Unlock Safety Reports Inbox
+                    </h4>
+                    <p className="text-xs text-gray-600">
+                      Enter your admin password for <strong>{adminEmail}</strong> to view all reserved safety reports in your inbox.
+                    </p>
+                    {reportsError && (
+                      <div className="bg-red-50 border border-red-200 text-red-700 text-xs font-semibold px-3 py-2 rounded-xl">
+                        {reportsError}
+                      </div>
+                    )}
+                    <input
+                      required
+                      type="password"
+                      placeholder="Admin password"
+                      value={adminPasscodeInput}
+                      onChange={(e) => setAdminPasscodeInput(e.target.value)}
+                      className="w-full min-h-[42px] border border-gray-300 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={unlockingAdmin}
+                      className="w-full min-h-[42px] bg-rose-700 hover:bg-rose-800 disabled:opacity-60 text-white font-bold rounded-xl text-xs transition"
+                    >
+                      {unlockingAdmin ? 'Unlocking...' : 'Unlock Reports Inbox'}
+                    </button>
+                  </form>
+                ) : loadingReports ? (
+                  <div className="text-center py-12 text-xs text-gray-500">
+                    Loading reserved safety reports...
+                  </div>
+                ) : reportsError ? (
+                  <div className="bg-red-50 border border-red-200 text-red-700 text-xs font-semibold px-4 py-3 rounded-xl">
+                    {reportsError}
+                  </div>
+                ) : inboxReports.length === 0 ? (
+                  <div className="text-center py-16 space-y-2 text-gray-500">
+                    <ShieldCheck className="w-10 h-10 text-emerald-500 mx-auto" />
+                    <p className="text-sm font-bold text-gray-800">No Safety Reports Yet</p>
+                    <p className="text-xs text-gray-500 max-w-sm mx-auto">
+                      Whenever any member submits a safety report, it will be reserved permanently right here in your Inbox.
+                    </p>
+                  </div>
+                ) : (
+                  inboxReports.map((r, idx) => (
+                    <div
+                      key={r.id || idx}
+                      className="bg-white rounded-2xl p-4 border border-amber-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="flex items-start gap-3">
+                        <ProfileAvatar
+                          src={r.reported_photo_url || ''}
+                          name={r.reported_name || r.reported_id}
+                          className="w-10 h-10 rounded-full shrink-0 border border-amber-200"
+                          textSizeClass="text-xs"
+                        />
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-bold text-amber-900 flex items-center gap-1">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                              {r.reported_name || `Member ${r.reported_id}`}
+                            </span>
+                            {r.reported_village && (
+                              <span className="text-gray-500">
+                                · {r.reported_village}, {r.reported_municipality}
+                              </span>
+                            )}
+                            {r.reported_is_banned && (
+                              <span className="bg-red-100 text-red-700 font-bold px-2 py-0.5 rounded-full text-[10px]">
+                                Banned
+                              </span>
+                            )}
+                            <span className="text-gray-400">
+                              · {new Date(r.created_at || Date.now()).toLocaleString()}
+                            </span>
+                          </div>
+                          <p className="text-sm text-gray-800 font-medium">"{r.reason}"</p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 self-start sm:self-center shrink-0">
+                        {!r.reported_is_banned && (
+                          <button
+                            type="button"
+                            disabled={banningReportId === r.reported_id}
+                            onClick={() => void handleBanReportedUserFromInbox(r.reported_id)}
+                            className="min-h-[36px] bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white px-3 py-1.5 rounded-xl text-xs font-semibold transition flex items-center gap-1"
+                          >
+                            <Ban className="w-3.5 h-3.5" /> Ban User
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          ) : activeConversation ? (
             <>
               <div className="p-4 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2 bg-white shadow-xs">
                 <div className="flex items-center gap-3">

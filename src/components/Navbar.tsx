@@ -1,5 +1,5 @@
 import { Logo } from './Logo'
-import { Users, UserPlus, ShieldAlert, Trash2, ShieldCheck, Sparkles, MessageCircle, User } from 'lucide-react'
+import { Users, UserPlus, ShieldAlert, Trash2, Sparkles, MessageCircle, User } from 'lucide-react'
 
 interface NavbarProps {
   activeTab: string
@@ -103,17 +103,6 @@ export function Navbar({ activeTab, setActiveTab }: NavbarProps) {
             >
               <Trash2 className="w-4 h-4" /> Delete
             </button>
-
-            <button
-              onClick={() => setActiveTab('admin')}
-              className={`px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1 border ${
-                activeTab === 'admin'
-                  ? 'bg-gray-900 text-white border-gray-900 shadow-md'
-                  : 'bg-gray-100 text-gray-700 border-gray-200 hover:bg-gray-200'
-              }`}
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-amber-500" /> Admin
-            </button>
           </nav>
 
           {/* Mobile menu button */}
@@ -129,12 +118,6 @@ export function Navbar({ activeTab, setActiveTab }: NavbarProps) {
               className="bg-amber-500 text-gray-900 text-xs font-bold px-2.5 py-2 rounded-xl shadow-xs"
             >
               Matches
-            </button>
-            <button
-              onClick={() => setActiveTab('admin')}
-              className="bg-gray-900 text-white text-xs font-semibold px-2 py-2 rounded-xl"
-            >
-              Admin
             </button>
           </div>
         </div>

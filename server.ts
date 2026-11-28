@@ -1796,15 +1796,103 @@ async function startServer() {
         })
       )
 
+      const enrichedReports = await enrichReportsWithProfiles(reportsData || [])
+
       res.json({
         ok: true,
         profiles: enrichedProfiles,
-        reports: reportsData || [],
+        reports: enrichedReports,
       })
     } catch (err: unknown) {
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Unable to load admin queue',
+      })
+    }
+  })
+
+  async function enrichReportsWithProfiles(rawReports: unknown[]) {
+    const reports = (rawReports || []) as Array<{
+      id?: string
+      reported_id: string
+      reason: string
+      created_at?: string
+    }>
+    if (!adminSupabase || reports.length === 0) return reports
+
+    const uuidIds = Array.from(
+      new Set(
+        reports
+          .map((r) => (typeof r.reported_id === 'string' ? r.reported_id.trim() : ''))
+          .filter((id) => UUID_RE.test(id))
+      )
+    )
+    if (uuidIds.length === 0) return reports
+
+    const { data: reportedProfiles } = await adminSupabase
+      .from('profiles')
+      .select('id, full_name, village, municipality, photo_url, is_banned')
+      .in('id', uuidIds)
+
+    const profileById = new Map<
+      string,
+      {
+        id: string
+        full_name?: string
+        village?: string
+        municipality?: string
+        photo_url?: string
+        is_banned?: boolean
+      }
+    >()
+    for (const p of reportedProfiles || []) {
+      const row = p as {
+        id: string
+        full_name?: string
+        village?: string
+        municipality?: string
+        photo_url?: string
+        is_banned?: boolean
+      }
+      profileById.set(row.id, row)
+    }
+
+    return reports.map((r) => {
+      const p = profileById.get(r.reported_id)
+      return {
+        ...r,
+        reported_name: p?.full_name || '',
+        reported_village: p?.village || '',
+        reported_municipality: p?.municipality || '',
+        reported_photo_url: p?.photo_url || '',
+        reported_is_banned: Boolean(p?.is_banned),
+      }
+    })
+  }
+
+  app.get('/api/admin/reports', async (req: Request, res: Response) => {
+    const adminEmail = requireAdminAuth(req, res)
+    if (!adminEmail) return
+    if (!adminSupabase) {
+      res.status(503).json({ ok: false, error: 'Server Supabase client is not configured' })
+      return
+    }
+    try {
+      const { data: reportsData, error } = await adminSupabase
+        .from('reports')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(500)
+      if (error) {
+        res.status(400).json({ ok: false, error: error.message })
+        return
+      }
+      const enriched = await enrichReportsWithProfiles(reportsData || [])
+      res.json({ ok: true, reports: enriched })
+    } catch (err: unknown) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to load reports inbox',
       })
     }
   })
@@ -3202,9 +3290,14 @@ async function startServer() {
     }
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
       reported_id?: unknown
+      reporter_id?: unknown
       reason?: unknown
     }
     const reportedId = typeof body.reported_id === 'string' ? body.reported_id.trim().slice(0, 120) : ''
+    const reporterId =
+      typeof body.reporter_id === 'string' && UUID_RE.test(body.reporter_id.trim())
+        ? body.reporter_id.trim()
+        : ''
     const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 2000) : ''
 
     if (!reportedId || !reason) {
@@ -3213,14 +3306,61 @@ async function startServer() {
     }
 
     try {
-      const { error } = await adminSupabase
+      const { data: insertedReport, error } = await adminSupabase
         .from('reports')
         .insert([{ reported_id: reportedId, reason }])
+        .select('*')
+        .maybeSingle()
       if (error) {
         res.status(400).json({ ok: false, error: error.message })
         return
       }
-      res.json({ ok: true })
+
+      // Also deliver a copy directly into the Admin profile's Inbox if an Admin profile exists
+      try {
+        const [{ data: adminProfiles }, { data: reportedProfile }] = await Promise.all([
+          adminSupabase
+            .from('profiles')
+            .select('id, full_name, email')
+            .ilike('email', ADMIN_EMAIL)
+            .limit(1),
+          UUID_RE.test(reportedId)
+            ? adminSupabase
+                .from('profiles')
+                .select('id, full_name, village, municipality')
+                .eq('id', reportedId)
+                .maybeSingle()
+            : Promise.resolve({ data: null }),
+        ])
+
+        const adminProfileId = (adminProfiles?.[0] as { id?: string } | undefined)?.id || ''
+        const inboxSenderId =
+          reporterId && reporterId !== adminProfileId
+            ? reporterId
+            : UUID_RE.test(reportedId) && reportedId !== adminProfileId
+            ? reportedId
+            : ''
+
+        if (adminProfileId && inboxSenderId) {
+          const reportedLabel = reportedProfile
+            ? `${(reportedProfile as { full_name?: string }).full_name || 'Member'} (${
+                (reportedProfile as { village?: string }).village || 'Mopani'
+              }, ${(reportedProfile as { municipality?: string }).municipality || 'Limpopo'})`
+            : `ID ${reportedId}`
+
+          await adminSupabase.from('messages').insert([
+            {
+              sender_id: inboxSenderId,
+              receiver_id: adminProfileId,
+              content: `[SAFETY REPORT] Reported: ${reportedLabel} — Reason: ${reason}`,
+            },
+          ])
+        }
+      } catch {
+        // Report is already safely reserved in public.reports and shown in Safety Reports Inbox
+      }
+
+      res.json({ ok: true, report: insertedReport || null })
     } catch (err: unknown) {
       res.status(500).json({
         ok: false,

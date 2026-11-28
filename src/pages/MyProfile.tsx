@@ -43,8 +43,11 @@ import {
   Zap,
   Coins,
   KeyRound,
+  Inbox,
 } from 'lucide-react'
 import { MOPANI_VILLAGES } from '@/data/mopaniLocations'
+import { Admin } from '@/pages/Admin'
+import { fetchAdminStatus, getStoredAdminToken } from '@/utils/adminSession'
 
 const VILLAGES = MOPANI_VILLAGES
 
@@ -71,6 +74,11 @@ export function MyProfile({
   const [pendingPhotoBlob, setPendingPhotoBlob] = useState<Blob | null>(null)
   const [formData, setFormData] = useState<Profile | null>(null)
   const [feedback, setFeedback] = useState('')
+  const [adminEmail, setAdminEmail] = useState('phasharonny@gmail.com')
+  const [hasAdminSession, setHasAdminSession] = useState(() => Boolean(getStoredAdminToken()))
+  const [profileSubView, setProfileSubView] = useState<'profile' | 'admin'>(() =>
+    getStoredAdminToken() && getMyProfiles().length === 0 ? 'admin' : 'profile'
+  )
 
   useEffect(() => {
     const load = async () => {
@@ -92,9 +100,18 @@ export function MyProfile({
       }
     }
     load()
+    void fetchAdminStatus().then((status) => {
+      setAdminEmail(status.adminEmail)
+    })
   }, [])
 
   const selectedProfile = profiles.find((p) => p.id === selectedId) || profiles[0] || null
+  const isAdminProfile = Boolean(
+    hasAdminSession ||
+      (selectedProfile?.email &&
+        adminEmail &&
+        selectedProfile.email.trim().toLowerCase() === adminEmail.trim().toLowerCase())
+  )
   const identityStatus = getProfileVerificationStatus(selectedProfile)
   const isIdentityVerified = isProfileIdentityVerified(selectedProfile)
   const isBoosted = isProfileBoosted(selectedProfile)
@@ -245,6 +262,37 @@ export function MyProfile({
     }
   }
 
+  if (profiles.length === 0 && hasAdminSession && profileSubView === 'admin') {
+    return (
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <BackButton onClick={onBack} label="Back to Discover" />
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onGoRegister}
+              className="min-h-[42px] bg-white border border-gray-200 hover:bg-gray-50 text-gray-800 text-xs font-semibold px-4 py-2 rounded-xl shadow-xs transition"
+            >
+              Create My Profile
+            </button>
+            <button
+              type="button"
+              onClick={onOpenChat}
+              className="min-h-[42px] bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-4 py-2 rounded-xl shadow-xs transition flex items-center gap-1.5"
+            >
+              <Inbox className="w-4 h-4" /> Open Reports Inbox
+            </button>
+          </div>
+        </div>
+        <Admin
+          embedded
+          onBack={() => setProfileSubView('profile')}
+          onOpenInbox={onOpenChat}
+        />
+      </div>
+    )
+  }
+
   if (profiles.length === 0 || !selectedProfile) {
     return (
       <div className="max-w-md mx-auto px-4 py-20 text-center">
@@ -282,6 +330,7 @@ export function MyProfile({
             setProfiles(getMyProfiles())
             setSelectedId(restoredProfile.id)
             setFormData(restoredProfile)
+            setHasAdminSession(Boolean(getStoredAdminToken()))
             setRestoreModalOpen(false)
             setFeedback(`Welcome back, ${restoredProfile.full_name}! Your profile is restored on this device.`)
           }}
@@ -289,16 +338,47 @@ export function MyProfile({
             setRestoreModalOpen(false)
             onGoRegister()
           }}
+          onAdminSignIn={() => {
+            setHasAdminSession(true)
+            setProfileSubView('admin')
+            setRestoreModalOpen(false)
+          }}
         />
       </div>
     )
   }
 
   return (
-    <div className="max-w-3xl mx-auto px-4 py-10 space-y-6">
+    <div className={profileSubView === 'admin' && isAdminProfile ? 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6' : 'max-w-3xl mx-auto px-4 py-10 space-y-6'}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <BackButton onClick={onBack} label="Back to Discover" />
         <div className="flex flex-wrap items-center gap-2">
+          {isAdminProfile && (
+            <div className="inline-flex bg-white border border-gray-200 rounded-xl p-1 shadow-xs">
+              <button
+                type="button"
+                onClick={() => setProfileSubView('profile')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${
+                  profileSubView === 'profile'
+                    ? 'bg-rose-700 text-white shadow-xs'
+                    : 'text-gray-600 hover:bg-gray-100'
+                }`}
+              >
+                <User className="w-3.5 h-3.5" /> My Profile
+              </button>
+              <button
+                type="button"
+                onClick={() => setProfileSubView('admin')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${
+                  profileSubView === 'admin'
+                    ? 'bg-gray-900 text-white shadow-xs'
+                    : 'text-gray-700 hover:bg-gray-100'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-amber-400" /> Admin Panel
+              </button>
+            </div>
+          )}
           <button
             type="button"
             onClick={() => setRestoreModalOpen(true)}
@@ -314,6 +394,15 @@ export function MyProfile({
           </button>
         </div>
       </div>
+
+      {profileSubView === 'admin' && isAdminProfile ? (
+        <Admin
+          embedded
+          onBack={() => setProfileSubView('profile')}
+          onOpenInbox={onOpenChat}
+        />
+      ) : (
+      <>
 
       {feedback && (
         <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-2xl text-xs font-semibold flex items-center gap-2">
@@ -551,6 +640,36 @@ export function MyProfile({
                   {isBoosted ? 'Extend Boost (+24h)' : 'Boost Profile (24h)'}
                 </button>
               </div>
+
+              {isAdminProfile && (
+                <div className="bg-gray-900 text-white p-4 rounded-2xl border border-gray-800 flex flex-wrap items-center justify-between gap-4">
+                  <div className="space-y-1 max-w-md">
+                    <h3 className="text-sm font-bold flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-amber-400" />
+                      <span>Admin Moderation &amp; Safety Inbox</span>
+                    </h3>
+                    <p className="text-xs text-gray-300 leading-relaxed">
+                      Signed in as {selectedProfile.email || adminEmail}. Manage selfie verifications, members, events, and all reserved safety reports from your profile workspace.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setProfileSubView('admin')}
+                      className="min-h-[40px] bg-amber-400 hover:bg-amber-300 text-gray-950 font-bold px-4 py-2 rounded-xl text-xs transition flex items-center gap-1.5"
+                    >
+                      <ShieldCheck className="w-4 h-4" /> Open Admin Panel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onOpenChat}
+                      className="min-h-[40px] bg-white/15 hover:bg-white/25 text-white font-semibold px-3.5 py-2 rounded-xl text-xs transition flex items-center gap-1.5"
+                    >
+                      <Inbox className="w-3.5 h-3.5" /> Reports Inbox
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="bg-rose-50/60 p-4 rounded-2xl border border-rose-100 flex flex-wrap items-center justify-between gap-3">
                 <div className="space-y-1.5">
@@ -798,6 +917,9 @@ export function MyProfile({
         </div>
       </div>
 
+      </>
+      )}
+
       <ImageCropperModal
         isOpen={cropperOpen}
         onClose={() => setCropperOpen(false)}
@@ -849,12 +971,18 @@ export function MyProfile({
           setProfiles(getMyProfiles())
           setSelectedId(restoredProfile.id)
           setFormData(restoredProfile)
+          setHasAdminSession(Boolean(getStoredAdminToken()))
           setRestoreModalOpen(false)
           setFeedback(`Welcome back, ${restoredProfile.full_name}! Your profile is restored on this device.`)
         }}
         onNeedsRegistration={() => {
           setRestoreModalOpen(false)
           onGoRegister()
+        }}
+        onAdminSignIn={() => {
+          setHasAdminSession(true)
+          setProfileSubView('admin')
+          setRestoreModalOpen(false)
         }}
       />
     </div>

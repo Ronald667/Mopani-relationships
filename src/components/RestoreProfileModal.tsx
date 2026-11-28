@@ -1,7 +1,17 @@
 import React, { useEffect, useState } from 'react'
-import { AlertCircle, CheckCircle2, KeyRound, MailCheck, RefreshCw, UserPlus, X } from 'lucide-react'
+import {
+  AlertCircle,
+  CheckCircle2,
+  KeyRound,
+  MailCheck,
+  RefreshCw,
+  ShieldCheck,
+  UserPlus,
+  X,
+} from 'lucide-react'
 import { sendEmailVerificationOtp, verifyEmailOtpCode } from '@/lib/supabase'
 import { Profile, restoreProfileByAuthToken } from '@/utils/profileStorage'
+import { fetchAdminStatus, setStoredAdminToken } from '@/utils/adminSession'
 
 export const PENDING_RESTORE_SESSION_KEY = 'mopani_pending_restore_signin'
 
@@ -11,6 +21,7 @@ interface RestoreProfileModalProps {
   onClose: () => void
   onRestored: (profile: Profile) => void
   onNeedsRegistration: (verifiedEmail: string) => void
+  onAdminSignIn?: () => void
 }
 
 export function RestoreProfileModal({
@@ -19,6 +30,7 @@ export function RestoreProfileModal({
   onClose,
   onRestored,
   onNeedsRegistration,
+  onAdminSignIn,
 }: RestoreProfileModalProps) {
   const [step, setStep] = useState<'email' | 'otp' | 'missing'>('email')
   const [email, setEmail] = useState(initialEmail)
@@ -29,6 +41,8 @@ export function RestoreProfileModal({
   const [errorMsg, setErrorMsg] = useState('')
   const [infoMsg, setInfoMsg] = useState('')
   const [verifiedEmptyEmail, setVerifiedEmptyEmail] = useState('')
+  const [adminEmail, setAdminEmail] = useState('phasharonny@gmail.com')
+  const [adminSessionUnlocked, setAdminSessionUnlocked] = useState(false)
 
   useEffect(() => {
     if (!isOpen) return
@@ -38,6 +52,10 @@ export function RestoreProfileModal({
     setErrorMsg('')
     setInfoMsg('')
     setVerifiedEmptyEmail('')
+    setAdminSessionUnlocked(false)
+    void fetchAdminStatus().then((status) => {
+      setAdminEmail(status.adminEmail)
+    })
   }, [isOpen, initialEmail])
 
   useEffect(() => {
@@ -108,6 +126,29 @@ export function RestoreProfileModal({
         sessionStorage.removeItem(PENDING_RESTORE_SESSION_KEY)
       } catch {
         // ignore
+      }
+
+      if (cleanEmail === adminEmail.toLowerCase()) {
+        try {
+          const adminLoginRes = await fetch('/api/admin/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: cleanEmail,
+              supabaseAccessToken: otpRes.accessToken,
+            }),
+          })
+          const adminJson = (await adminLoginRes.json().catch(() => ({}))) as {
+            ok?: boolean
+            token?: string
+          }
+          if (adminLoginRes.ok && adminJson.ok && adminJson.token) {
+            setStoredAdminToken(adminJson.token)
+            setAdminSessionUnlocked(true)
+          }
+        } catch {
+          // ignore
+        }
       }
 
       if (!restored.ok) {
@@ -249,6 +290,16 @@ export function RestoreProfileModal({
             <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-xs sm:text-sm text-amber-950 leading-relaxed">
               Your email <strong>{verifiedEmptyEmail}</strong> is verified, and no existing profile is linked to it yet. You can create your profile now without re-verifying your email.
             </div>
+            {adminSessionUnlocked && onAdminSignIn && (
+              <button
+                type="button"
+                onClick={onAdminSignIn}
+                className="w-full min-h-[46px] bg-gray-900 hover:bg-black text-white font-bold px-4 py-3 rounded-xl shadow-md transition flex items-center justify-center gap-2 text-sm"
+              >
+                <ShieldCheck className="w-4 h-4 text-amber-400" />
+                Open Admin Safety &amp; Reports
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onNeedsRegistration(verifiedEmptyEmail)}
