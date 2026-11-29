@@ -62,6 +62,8 @@ import {
   ShieldCheck,
   Ban,
   RefreshCw,
+  Eye,
+  EyeOff,
 } from 'lucide-react'
 
 interface Conversation {
@@ -129,6 +131,7 @@ export function Chat({
   const [loadingReports, setLoadingReports] = useState(false)
   const [reportsError, setReportsError] = useState('')
   const [adminPasscodeInput, setAdminPasscodeInput] = useState('')
+  const [showAdminPasscode, setShowAdminPasscode] = useState(false)
   const [unlockingAdmin, setUnlockingAdmin] = useState(false)
   const [banningReportId, setBanningReportId] = useState('')
 
@@ -1062,14 +1065,29 @@ export function Chat({
                         {reportsError}
                       </div>
                     )}
-                    <input
-                      required
-                      type="password"
-                      placeholder="Admin password"
-                      value={adminPasscodeInput}
-                      onChange={(e) => setAdminPasscodeInput(e.target.value)}
-                      className="w-full min-h-[42px] border border-gray-300 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
-                    />
+                    <div className="relative">
+                      <input
+                        required
+                        type={showAdminPasscode ? 'text' : 'password'}
+                        placeholder="Admin password"
+                        value={adminPasscodeInput}
+                        onChange={(e) => setAdminPasscodeInput(e.target.value)}
+                        className="w-full min-h-[42px] border border-gray-300 rounded-xl pl-3 pr-10 py-2 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAdminPasscode((prev) => !prev)}
+                        aria-label={showAdminPasscode ? 'Hide admin password' : 'Show admin password'}
+                        title={showAdminPasscode ? 'Hide password' : 'Show password'}
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 text-gray-500 hover:text-gray-800 rounded-lg hover:bg-gray-100 transition"
+                      >
+                        {showAdminPasscode ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
                     <button
                       type="submit"
                       disabled={unlockingAdmin}

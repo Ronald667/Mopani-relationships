@@ -23,6 +23,7 @@ import {
   RefreshCw,
   MailCheck,
   Eye,
+  EyeOff,
   CalendarDays,
   Plus,
   Trash2,
@@ -80,6 +81,8 @@ export function Admin({
   const [emailInput, setEmailInput] = useState('phasharonny@gmail.com')
   const [passcodeInput, setPasscodeInput] = useState('')
   const [confirmPasscodeInput, setConfirmPasscodeInput] = useState('')
+  const [showPasscode, setShowPasscode] = useState(false)
+  const [showConfirmPasscode, setShowConfirmPasscode] = useState(false)
   const [otpSent, setOtpSent] = useState(false)
   const [otpCode, setOtpCode] = useState('')
   const [authSubmitting, setAuthSubmitting] = useState(false)
@@ -113,6 +116,8 @@ export function Admin({
   const [showChangePassword, setShowChangePassword] = useState(false)
   const [newAdminPassword, setNewAdminPassword] = useState('')
   const [confirmNewAdminPassword, setConfirmNewAdminPassword] = useState('')
+  const [showNewAdminPassword, setShowNewAdminPassword] = useState(false)
+  const [showConfirmNewAdminPassword, setShowConfirmNewAdminPassword] = useState(false)
   const [changePasswordError, setChangePasswordError] = useState('')
   const [savingNewPassword, setSavingNewPassword] = useState(false)
 
@@ -652,14 +657,25 @@ export function Admin({
                 <label className="block text-xs font-bold text-gray-700 mb-1">
                   {setupRequired ? 'Choose Admin Password (min 8 chars)' : 'Admin Password'}
                 </label>
-                <input
-                  required
-                  type="password"
-                  placeholder={setupRequired ? 'Create strong admin password' : 'Enter admin password'}
-                  value={passcodeInput}
-                  onChange={(e) => setPasscodeInput(e.target.value)}
-                  className="w-full min-h-[44px] border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
-                />
+                <div className="relative">
+                  <input
+                    required
+                    type={showPasscode ? 'text' : 'password'}
+                    placeholder={setupRequired ? 'Create strong admin password' : 'Enter admin password'}
+                    value={passcodeInput}
+                    onChange={(e) => setPasscodeInput(e.target.value)}
+                    className="w-full min-h-[44px] border border-gray-300 rounded-xl pl-3.5 pr-11 py-2.5 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPasscode((prev) => !prev)}
+                    aria-label={showPasscode ? 'Hide admin password' : 'Show admin password'}
+                    title={showPasscode ? 'Hide password' : 'Show password'}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 p-2 text-gray-500 hover:text-gray-800 rounded-lg hover:bg-gray-100 transition"
+                  >
+                    {showPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
 
               {setupRequired && (
@@ -667,14 +683,25 @@ export function Admin({
                   <label className="block text-xs font-bold text-gray-700 mb-1">
                     Confirm Admin Password
                   </label>
-                  <input
-                    required
-                    type="password"
-                    placeholder="Repeat admin password"
-                    value={confirmPasscodeInput}
-                    onChange={(e) => setConfirmPasscodeInput(e.target.value)}
-                    className="w-full min-h-[44px] border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
-                  />
+                  <div className="relative">
+                    <input
+                      required
+                      type={showConfirmPasscode ? 'text' : 'password'}
+                      placeholder="Repeat admin password"
+                      value={confirmPasscodeInput}
+                      onChange={(e) => setConfirmPasscodeInput(e.target.value)}
+                      className="w-full min-h-[44px] border border-gray-300 rounded-xl pl-3.5 pr-11 py-2.5 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPasscode((prev) => !prev)}
+                      aria-label={showConfirmPasscode ? 'Hide confirm admin password' : 'Show confirm admin password'}
+                      title={showConfirmPasscode ? 'Hide password' : 'Show password'}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 p-2 text-gray-500 hover:text-gray-800 rounded-lg hover:bg-gray-100 transition"
+                    >
+                      {showConfirmPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -904,29 +931,57 @@ export function Admin({
               <label className="block text-xs font-bold text-gray-700 mb-1">
                 New Password (min 8 chars)
               </label>
-              <input
-                required
-                type="password"
-                minLength={8}
-                placeholder="Enter new password"
-                value={newAdminPassword}
-                onChange={(e) => setNewAdminPassword(e.target.value)}
-                className="w-full min-h-[42px] border border-gray-300 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
-              />
+              <div className="relative">
+                <input
+                  required
+                  type={showNewAdminPassword ? 'text' : 'password'}
+                  minLength={8}
+                  placeholder="Enter new password"
+                  value={newAdminPassword}
+                  onChange={(e) => setNewAdminPassword(e.target.value)}
+                  className="w-full min-h-[42px] border border-gray-300 rounded-xl pl-3 pr-10 py-2 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowNewAdminPassword((prev) => !prev)}
+                  aria-label={showNewAdminPassword ? 'Hide new password' : 'Show new password'}
+                  title={showNewAdminPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 text-gray-500 hover:text-gray-800 rounded-lg hover:bg-gray-100 transition"
+                >
+                  {showNewAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
             <div>
               <label className="block text-xs font-bold text-gray-700 mb-1">
                 Confirm New Password
               </label>
-              <input
-                required
-                type="password"
-                minLength={8}
-                placeholder="Repeat new password"
-                value={confirmNewAdminPassword}
-                onChange={(e) => setConfirmNewAdminPassword(e.target.value)}
-                className="w-full min-h-[42px] border border-gray-300 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
-              />
+              <div className="relative">
+                <input
+                  required
+                  type={showConfirmNewAdminPassword ? 'text' : 'password'}
+                  minLength={8}
+                  placeholder="Repeat new password"
+                  value={confirmNewAdminPassword}
+                  onChange={(e) => setConfirmNewAdminPassword(e.target.value)}
+                  className="w-full min-h-[42px] border border-gray-300 rounded-xl pl-3 pr-10 py-2 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmNewAdminPassword((prev) => !prev)}
+                  aria-label={
+                    showConfirmNewAdminPassword ? 'Hide confirm new password' : 'Show confirm new password'
+                  }
+                  title={showConfirmNewAdminPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 text-gray-500 hover:text-gray-800 rounded-lg hover:bg-gray-100 transition"
+                >
+                  {showConfirmNewAdminPassword ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
             </div>
           </div>
           <button

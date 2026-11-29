@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { APIProvider } from '@vis.gl/react-google-maps'
 import { Navbar } from './components/Navbar'
 import { Discover } from './pages/Discover'
@@ -12,11 +12,13 @@ import { DeleteData } from './pages/DeleteData'
 import { Admin } from './pages/Admin'
 import { Logo } from './components/Logo'
 import { SupabaseDiagnosticAlert } from './components/SupabaseDiagnosticAlert'
-import { getGoogleMapsApiKey } from './lib/googleMaps'
+import { getGoogleMapsApiKey, isGmpQuotaError } from './lib/googleMaps'
 import { consumeEmailVerificationFromUrl } from './lib/supabase'
 import { confirmBoostCheckout, restoreProfileByAuthToken } from './utils/profileStorage'
 import { PENDING_RESTORE_SESSION_KEY } from './components/RestoreProfileModal'
 import { exchangeSupabaseSessionForAdminToken, fetchAdminStatus } from './utils/adminSession'
+
+const GOOGLE_MAPS_LIBRARIES = ['marker', 'routes', 'places', 'geometry']
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<string>(() => {
@@ -41,6 +43,12 @@ export default function App() {
     error?: string
   } | null>(null)
   const mapsApiKey = getGoogleMapsApiKey()
+
+  const handleMapsApiError = useCallback((err: unknown) => {
+    if (isGmpQuotaError(err)) {
+      setMapsQuotaExceeded(true)
+    }
+  }, [])
 
   useEffect(() => {
     const handleQuotaExceeded = () => setMapsQuotaExceeded(true)
@@ -270,7 +278,8 @@ export default function App() {
       apiKey={mapsApiKey}
       language="en"
       region="ZA"
-      libraries={['marker', 'routes', 'places', 'geometry']}
+      libraries={GOOGLE_MAPS_LIBRARIES}
+      onError={handleMapsApiError}
     >
       {content}
     </APIProvider>

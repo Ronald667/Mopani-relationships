@@ -38,10 +38,39 @@ import {
   Compass,
   Route as RouteIcon,
   Zap,
+  Flag,
 } from 'lucide-react'
 import { MOPANI_VILLAGES } from '@/data/mopaniLocations'
 
 const VILLAGES = MOPANI_VILLAGES
+
+type DiscoverGenderPreference = '' | 'Male' | 'Female'
+
+const DISCOVER_GENDER_PREF_KEY = 'mopani_discover_gender_preference'
+
+function getSavedDiscoverGenderPreference(profileId?: string): DiscoverGenderPreference {
+  try {
+    const scoped = profileId
+      ? localStorage.getItem(`${DISCOVER_GENDER_PREF_KEY}_${profileId}`)
+      : null
+    const raw = scoped ?? localStorage.getItem(DISCOVER_GENDER_PREF_KEY) ?? ''
+    if (raw === 'Male' || raw === 'Female') return raw
+  } catch {
+    // ignore storage errors
+  }
+  return ''
+}
+
+function saveDiscoverGenderPreference(value: DiscoverGenderPreference, profileId?: string): void {
+  try {
+    localStorage.setItem(DISCOVER_GENDER_PREF_KEY, value)
+    if (profileId) {
+      localStorage.setItem(`${DISCOVER_GENDER_PREF_KEY}_${profileId}`, value)
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function Discover({
   onGoRegister,
@@ -58,8 +87,18 @@ export function Discover({
   const [selectedMunicipality, setSelectedMunicipality] = useState('')
   const [selectedVillage, setSelectedVillage] = useState('')
   const [selectedIntention, setSelectedIntention] = useState('')
-  const [selectedGender, setSelectedGender] = useState('')
+  const [selectedGender, setSelectedGender] = useState<DiscoverGenderPreference>(() =>
+    getSavedDiscoverGenderPreference(getActiveProfileId())
+  )
   const [searchQuery, setSearchQuery] = useState('')
+
+  const handleSelectGenderPreference = useCallback(
+    (preference: DiscoverGenderPreference) => {
+      setSelectedGender(preference)
+      saveDiscoverGenderPreference(preference, activeProfileId)
+    },
+    [activeProfileId]
+  )
 
   const [maxDistanceKm, setMaxDistanceKm] = useState<number | null>(null)
   const [sortByDistance, setSortByDistance] = useState(false)
@@ -314,7 +353,7 @@ export function Discover({
                   setSelectedMunicipality('')
                   setSelectedVillage('')
                   setSelectedIntention('')
-                  setSelectedGender('')
+                  handleSelectGenderPreference('')
                   setSearchQuery('')
                   setMaxDistanceKm(null)
                   setSortByDistance(false)
@@ -334,7 +373,42 @@ export function Discover({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-rose-50/60 border border-rose-100 rounded-xl px-3.5 py-2.5">
+          <div className="text-xs font-bold text-gray-800">
+            Show me profiles:
+          </div>
+          <div
+            role="group"
+            aria-label="Gender viewing preference"
+            className="inline-flex bg-white border border-rose-200 rounded-xl p-1 shadow-xs"
+          >
+            {(
+              [
+                { value: '', label: 'Everyone' },
+                { value: 'Male', label: 'Men' },
+                { value: 'Female', label: 'Women' },
+              ] as Array<{ value: DiscoverGenderPreference; label: string }>
+            ).map((opt) => {
+              const active = selectedGender === opt.value
+              return (
+                <button
+                  key={opt.label}
+                  type="button"
+                  onClick={() => handleSelectGenderPreference(opt.value)}
+                  className={`min-h-[34px] px-4 py-1.5 rounded-lg text-xs font-bold transition ${
+                    active
+                      ? 'bg-rose-700 text-white shadow-xs'
+                      : 'text-gray-700 hover:bg-rose-50 hover:text-rose-800'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="relative">
             <Search className="absolute left-3 top-3 w-4 h-4 text-gray-400" />
             <input
@@ -383,16 +457,6 @@ export function Discover({
             <option value="Dating">Dating</option>
             <option value="Friendship">Friendship</option>
           </select>
-
-          <select
-            value={selectedGender}
-            onChange={(e) => setSelectedGender(e.target.value)}
-            className="w-full py-2 px-3 bg-gray-50 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-rose-500"
-          >
-            <option value="">All Genders</option>
-            <option value="Male">Male</option>
-            <option value="Female">Female</option>
-          </select>
         </div>
       </div>
 
@@ -409,12 +473,23 @@ export function Discover({
               ? 'Be the first to register a real profile in Mopani District to connect and chat with other users.'
               : 'Try adjusting your filters or create a new profile in this area.'}
           </p>
-          <button
-            onClick={onGoRegister}
-            className="bg-rose-700 hover:bg-rose-800 text-white px-5 py-2.5 rounded-xl text-sm font-semibold shadow-md transition"
-          >
-            Create Profile Now
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            {selectedGender && profiles.length > 0 && (
+              <button
+                type="button"
+                onClick={() => handleSelectGenderPreference('')}
+                className="bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-950 px-5 py-2.5 rounded-xl text-sm font-semibold transition"
+              >
+                Show Everyone
+              </button>
+            )}
+            <button
+              onClick={onGoRegister}
+              className="bg-rose-700 hover:bg-rose-800 text-white px-5 py-2.5 rounded-xl text-sm font-semibold shadow-md transition"
+            >
+              Create Profile Now
+            </button>
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
@@ -573,29 +648,34 @@ export function Discover({
                       </div>
                     )}
 
-                    <div className="flex items-center justify-between pt-0.5">
-                      {!isActiveSelf && canShowRoute ? (
+                    {!isActiveSelf && (
+                      <div className="flex items-center justify-between pt-0.5">
+                        {canShowRoute ? (
+                          <button
+                            type="button"
+                            onClick={() => handleFocusOnMap(p.id)}
+                            className="text-xs text-rose-700 hover:text-rose-900 font-semibold flex items-center gap-1 transition"
+                          >
+                            <RouteIcon className="w-3.5 h-3.5" /> Map & Route
+                          </button>
+                        ) : (
+                          <span />
+                        )}
+
                         <button
                           type="button"
-                          onClick={() => handleFocusOnMap(p.id)}
-                          className="text-xs text-rose-700 hover:text-rose-900 font-semibold flex items-center gap-1 transition"
+                          onClick={() => {
+                            setReportingProfile({ id: p.id, name: p.full_name })
+                            setReportModalOpen(true)
+                          }}
+                          aria-label={`Report ${p.full_name}`}
+                          title="Report suspicious profile to Admin Inbox"
+                          className="text-xs font-medium text-gray-500 hover:text-red-600 hover:bg-red-50 px-2 py-1 rounded-lg transition inline-flex items-center gap-1"
                         >
-                          <RouteIcon className="w-3.5 h-3.5" /> Map & Route
+                          <Flag className="w-3.5 h-3.5" /> Report
                         </button>
-                      ) : (
-                        <span />
-                      )}
-
-                      <button
-                        onClick={() => {
-                          setReportingProfile({ id: p.id, name: p.full_name })
-                          setReportModalOpen(true)
-                        }}
-                        className="text-xs text-gray-400 hover:text-red-600 underline transition"
-                      >
-                        Report
-                      </button>
-                    </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

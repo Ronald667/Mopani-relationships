@@ -1508,9 +1508,11 @@ async function startServer() {
 
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
       profileId?: unknown
+      email?: unknown
       selfieDataUrl?: unknown
     }
     const profileId = typeof body.profileId === 'string' ? body.profileId.trim() : ''
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
     const selfieDataUrl = typeof body.selfieDataUrl === 'string' ? body.selfieDataUrl.trim() : ''
 
     if (!UUID_RE.test(profileId)) {
@@ -1535,13 +1537,30 @@ async function startServer() {
     }
 
     try {
-      const { data: existing, error: fetchErr } = await adminSupabase
+      let { data: existing, error: fetchErr } = await adminSupabase
         .from('profiles')
         .select('id, is_banned')
         .eq('id', profileId)
         .maybeSingle()
 
-      if (fetchErr || !existing) {
+      if (fetchErr) {
+        res.status(400).json({ ok: false, error: fetchErr.message })
+        return
+      }
+
+      if (!existing && email && EMAIL_RE.test(email)) {
+        const byEmail = await adminSupabase
+          .from('profiles')
+          .select('id, is_banned')
+          .ilike('email', email)
+          .limit(1)
+          .maybeSingle()
+        if (!byEmail.error && byEmail.data) {
+          existing = byEmail.data
+        }
+      }
+
+      if (!existing) {
         res.status(404).json({ ok: false, error: 'Profile not found on server' })
         return
       }
@@ -1550,9 +1569,11 @@ async function startServer() {
         return
       }
 
+      const targetProfileId = existing.id
+
       await ensureStorageBucket()
       const fileName = `selfie-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`
-      const storagePath = `${profileId}/${fileName}`
+      const storagePath = `${targetProfileId}/${fileName}`
       let storedRef = ''
 
       const privateUpload = await adminSupabase.storage
@@ -1598,7 +1619,7 @@ async function startServer() {
           verification_reviewed_at: null,
           verification_note: '',
         })
-        .eq('id', profileId)
+        .eq('id', targetProfileId)
         .select()
         .single()
 

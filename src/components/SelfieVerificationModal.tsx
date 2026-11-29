@@ -109,11 +109,24 @@ export function SelfieVerificationModal({
     setErrorMsg('')
     setSubmitting(true)
     try {
-      let res = await requestProfileVerification(profile.id, selfieDataUrl)
-      if ((!res.ok || !res.profile) && /profile not found/i.test(res.error || '')) {
+      let res = await requestProfileVerification(profile.id, selfieDataUrl, profile.email)
+      if ((!res.ok || !res.profile) && /not found/i.test(res.error || '')) {
         const synced = await saveProfileToSupabase(profile)
         if (synced.syncedToSupabase) {
-          res = await requestProfileVerification(profile.id, selfieDataUrl)
+          res = await requestProfileVerification(
+            synced.profile.id,
+            selfieDataUrl,
+            synced.profile.email || profile.email
+          )
+        } else if (synced.existingProfileId) {
+          res = await requestProfileVerification(
+            synced.existingProfileId,
+            selfieDataUrl,
+            profile.email
+          )
+        } else if (synced.error) {
+          setErrorMsg(synced.error)
+          return
         }
       }
       if (!res.ok || !res.profile) {

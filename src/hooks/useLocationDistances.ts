@@ -3,6 +3,7 @@ import { useMapsLibrary } from '@vis.gl/react-google-maps'
 import { Profile } from '@/utils/profileStorage'
 import {
   buildProfileLocationQuery,
+  computeHaversineMeters,
   computeRouteMatrixViaProxy,
   geocodeAddressesViaProxy,
   GeocodedLocation,
@@ -144,14 +145,15 @@ export function useLocationDistances(
     setLoadingDistances(true)
 
     const applySphericalFallback = (existing: Record<string, RouteDistanceInfo>) => {
-      if (!geometryLib) return existing
       const next = { ...existing }
       for (const dest of destinations) {
         if (!next[dest.id]) {
-          const meters = geometryLib.spherical.computeDistanceBetween(
-            origin.coords,
-            { lat: dest.lat, lng: dest.lng }
-          )
+          const meters = geometryLib
+            ? geometryLib.spherical.computeDistanceBetween(origin.coords, {
+                lat: dest.lat,
+                lng: dest.lng,
+              })
+            : computeHaversineMeters(origin.coords, { lat: dest.lat, lng: dest.lng })
           next[dest.id] = {
             distanceMeters: Math.round(meters),
             source: 'spherical',

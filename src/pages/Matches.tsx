@@ -4,6 +4,7 @@ import { calculateCompatibility, MatchResult } from '@/utils/matchingAlgorithm'
 import { BackButton } from '@/components/BackButton'
 import { ProfileAvatar } from '@/components/ProfileAvatar'
 import { EmailVerificationModal } from '@/components/EmailVerificationModal'
+import { ReportModal } from '@/components/ReportModal'
 import { useLocationDistances } from '@/hooks/useLocationDistances'
 import { formatDistanceKm, formatTravelDuration } from '@/lib/googleMaps'
 import {
@@ -26,6 +27,7 @@ import {
   Check,
   Lock,
   Compass,
+  Flag,
 } from 'lucide-react'
 import { MOPANI_VILLAGES } from '@/data/mopaniLocations'
 
@@ -52,6 +54,10 @@ export function Matches({
   const [matches, setMatches] = useState<MatchResult[]>([])
   const [loading, setLoading] = useState(true)
   const [verifyModalOpen, setVerifyModalOpen] = useState(false)
+  const [reportModalOpen, setReportModalOpen] = useState(false)
+  const [reportingProfile, setReportingProfile] = useState<{ id: string; name: string } | null>(
+    null
+  )
   const [pendingConnection, setPendingConnection] = useState<
     | { type: 'chat'; profileId: string }
     | { type: 'whatsapp'; whatsapp: string; name: string }
@@ -277,34 +283,62 @@ export function Matches({
                     <p className="text-xs text-gray-600 line-clamp-3 leading-relaxed">"{p.bio}"</p>
                   </div>
 
-                  <div className="pt-3 border-t border-gray-100 flex gap-2">
-                    <button
-                      onClick={() => handleConnect({ type: 'chat', profileId: p.id })}
-                      className="flex-1 bg-rose-700 hover:bg-rose-800 text-white font-semibold py-2.5 rounded-xl text-xs shadow-md transition flex items-center justify-center gap-1.5"
-                    >
-                      <Lock className="w-3.5 h-3.5" /> Start Private Chat
-                    </button>
-                    {cleanWa && (
+                  <div className="pt-3 border-t border-gray-100 space-y-2">
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => handleConnect({ type: 'chat', profileId: p.id })}
+                        className="flex-1 bg-rose-700 hover:bg-rose-800 text-white font-semibold py-2.5 rounded-xl text-xs shadow-md transition flex items-center justify-center gap-1.5"
+                      >
+                        <Lock className="w-3.5 h-3.5" /> Start Private Chat
+                      </button>
+                      {cleanWa && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleConnect({
+                              type: 'whatsapp',
+                              whatsapp: cleanWa,
+                              name: p.full_name,
+                            })
+                          }
+                          className="bg-rose-100 hover:bg-rose-200 text-rose-800 font-semibold py-2.5 px-3 rounded-xl text-xs transition flex items-center justify-center gap-1"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex justify-end">
                       <button
                         type="button"
-                        onClick={() =>
-                          handleConnect({
-                            type: 'whatsapp',
-                            whatsapp: cleanWa,
-                            name: p.full_name,
-                          })
-                        }
-                        className="bg-rose-100 hover:bg-rose-200 text-rose-800 font-semibold py-2.5 px-3 rounded-xl text-xs transition flex items-center justify-center gap-1"
+                        onClick={() => {
+                          setReportingProfile({ id: p.id, name: p.full_name })
+                          setReportModalOpen(true)
+                        }}
+                        aria-label={`Report ${p.full_name}`}
+                        title="Report suspicious profile to Admin Inbox"
+                        className="text-xs font-medium text-gray-500 hover:text-red-600 hover:bg-red-50 px-2 py-1 rounded-lg transition inline-flex items-center gap-1"
                       >
-                        <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
+                        <Flag className="w-3.5 h-3.5" /> Report
                       </button>
-                    )}
+                    </div>
                   </div>
                 </div>
               </div>
             )
           })}
         </div>
+      )}
+
+      {reportingProfile && (
+        <ReportModal
+          isOpen={reportModalOpen}
+          onClose={() => {
+            setReportModalOpen(false)
+            setReportingProfile(null)
+          }}
+          reportedId={reportingProfile.id}
+          reportedName={reportingProfile.name}
+        />
       )}
 
       <EmailVerificationModal

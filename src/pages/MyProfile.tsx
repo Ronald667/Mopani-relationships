@@ -944,6 +944,7 @@ export function MyProfile({
         onClose={() => setSelfieModalOpen(false)}
         onSubmitted={(updatedProfile) => {
           setProfiles(getMyProfiles())
+          setSelectedId(updatedProfile.id)
           setFormData(updatedProfile)
           setSelfieModalOpen(false)
           setFeedback(

@@ -1,14 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AdvancedMarker,
+  APILoadingStatus,
   InfoWindow,
   Map as GoogleMap,
   Pin,
   useAdvancedMarkerRef,
+  useApiLoadingStatus,
   useMap,
   useMapsLibrary,
 } from '@vis.gl/react-google-maps'
 import {
+  AlertCircle,
   Compass,
   LocateFixed,
   Map as MapIcon,
@@ -25,6 +28,7 @@ import { OriginLocation } from '@/hooks/useLocationDistances'
 import {
   formatDistanceKm,
   formatTravelDuration,
+  geocodeAddressesViaProxy,
   isGmpQuotaError,
   LatLngPoint,
   RouteDistanceInfo,
@@ -307,6 +311,11 @@ export function DistanceMapPanel({
   onRouteComputed,
   onStartChat,
 }: DistanceMapPanelProps) {
+  const apiStatus = useApiLoadingStatus()
+  const mapsScriptLoaded = apiStatus === APILoadingStatus.LOADED
+  const mapsScriptFailed =
+    apiStatus === APILoadingStatus.FAILED || apiStatus === APILoadingStatus.AUTH_FAILURE
+
   const placesLib = useMapsLibrary('places')
 
   const [showMap, setShowMap] = useState(true)
@@ -323,12 +332,20 @@ export function DistanceMapPanel({
   const [placeInput, setPlaceInput] = useState('')
   const [suggestions, setSuggestions] = useState<PlaceSuggestionItem[]>([])
   const [searchingPlaces, setSearchingPlaces] = useState(false)
+  const [townSearchError, setTownSearchError] = useState('')
   const sessionTokenRef = useRef<google.maps.places.AutocompleteSessionToken | null>(null)
 
   useEffect(() => {
     if (!focusedProfileId) return
     setShowMap(true)
     setSelectedProfileId(focusedProfileId)
+    if (mapsScriptFailed) {
+      setRouteError(
+        'Interactive map preview could not load in this browser, but road distance is shown on the profile card.'
+      )
+      onFocusHandled()
+      return
+    }
     const coords = profileCoords[focusedProfileId]
     const targetProfile = profiles.find((p) => p.id === focusedProfileId)
     if (coords && targetProfile && origin) {
@@ -340,11 +357,11 @@ export function DistanceMapPanel({
       })
     }
     onFocusHandled()
-  }, [focusedProfileId, profileCoords, profiles, origin, onFocusHandled])
+  }, [focusedProfileId, profileCoords, profiles, origin, mapsScriptFailed, onFocusHandled])
 
   // Fetch Places autocomplete suggestions cleanly using session tokens
   useEffect(() => {
-    if (!placesLib || !placeInput.trim() || placeInput.trim().length < 2) {
+    if (!mapsScriptLoaded || !placesLib || !placeInput.trim() || placeInput.trim().length < 2) {
       setSuggestions([])
       return
     }
@@ -386,9 +403,10 @@ export function DistanceMapPanel({
     }, 280)
 
     return () => clearTimeout(timer)
-  }, [placesLib, placeInput])
+  }, [mapsScriptLoaded, placesLib, placeInput])
 
   const handlePickSuggestion = async (item: PlaceSuggestionItem) => {
+    setTownSearchError('')
     try {
       const place = item.prediction.toPlace()
       await place.fetchFields({
@@ -409,6 +427,29 @@ export function DistanceMapPanel({
       if (isGmpQuotaError(err)) {
         triggerGmpQuotaExceeded()
       }
+    }
+  }
+
+  const handleGeocodeFallbackSearch = async () => {
+    const trimmed = placeInput.trim()
+    if (!trimmed) return
+    setTownSearchError('')
+    setSearchingPlaces(true)
+    try {
+      const query = /south africa/i.test(trimmed) ? trimmed : `${trimmed}, South Africa`
+      const { results, error } = await geocodeAddressesViaProxy([query])
+      const match = results[query]
+      if (match) {
+        onSelectCustomOrigin({ lat: match.lat, lng: match.lng }, match.formattedAddress || trimmed)
+        setPlaceInput('')
+        setSuggestions([])
+        setRouteTarget(null)
+        setRouteSummary(null)
+      } else {
+        setTownSearchError(error || 'Town not found. Try a South African town name like Tzaneen or Giyani.')
+      }
+    } finally {
+      setSearchingPlaces(false)
     }
   }
 
@@ -521,9 +562,28 @@ export function DistanceMapPanel({
             type="text"
             placeholder="Set starting town in South Africa..."
             value={placeInput}
-            onChange={(e) => setPlaceInput(e.target.value)}
-            className="w-full pl-9 pr-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-rose-500"
+            onChange={(e) => {
+              setPlaceInput(e.target.value)
+              setTownSearchError('')
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && suggestions.length === 0) {
+                e.preventDefault()
+                void handleGeocodeFallbackSearch()
+              }
+            }}
+            className="w-full pl-9 pr-16 py-2 bg-gray-50 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-rose-500"
           />
+          {placeInput.trim() && (
+            <button
+              type="button"
+              onClick={() => void handleGeocodeFallbackSearch()}
+              disabled={searchingPlaces}
+              className="absolute right-1.5 top-1.5 text-[11px] font-semibold bg-rose-100 hover:bg-rose-200 text-rose-800 px-2.5 py-1 rounded-lg transition"
+            >
+              {searchingPlaces ? '...' : 'Set'}
+            </button>
+          )}
           {(suggestions.length > 0 || searchingPlaces) && (
             <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-gray-200 rounded-xl shadow-lg z-30 overflow-hidden">
               {searchingPlaces && suggestions.length === 0 ? (
@@ -574,9 +634,9 @@ export function DistanceMapPanel({
         </label>
       </div>
 
-      {locationError && (
+      {(locationError || townSearchError) && (
         <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
-          {locationError}
+          {townSearchError || locationError}
         </div>
       )}
 
@@ -611,7 +671,22 @@ export function DistanceMapPanel({
         </div>
       )}
 
-      {showMap && origin && (
+      {showMap && mapsScriptFailed && (
+        <div className="w-full rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-4 text-xs text-amber-900 flex items-start gap-2.5">
+          <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <span>
+            Interactive Google Map preview could not load in this browser (it may be blocked by a network rule or script blocker). Distance calculations, GPS, town search, and nearest-first sorting below still work.
+          </span>
+        </div>
+      )}
+
+      {showMap && !mapsScriptFailed && (!mapsScriptLoaded || !origin) && (
+        <div className="w-full h-[380px] sm:h-[420px] rounded-2xl border border-rose-200 bg-rose-50/40 flex items-center justify-center text-xs text-gray-500">
+          Loading interactive Mopani map...
+        </div>
+      )}
+
+      {showMap && mapsScriptLoaded && origin && (
         <div className="w-full h-[380px] sm:h-[420px] rounded-2xl overflow-hidden border border-rose-200 shadow-inner bg-gray-100">
           <GoogleMap
             mapId="DEMO_MAP_ID"

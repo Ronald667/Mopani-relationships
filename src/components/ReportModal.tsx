@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { AlertTriangle, X, Send } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, X, Send } from 'lucide-react'
 import {
   hasDirectClientSupabase,
   hydrateSupabaseFromServerConfig,
@@ -17,14 +17,24 @@ interface ReportModalProps {
 export function ReportModal({ isOpen, onClose, reportedId, reportedName }: ReportModalProps) {
   const [reason, setReason] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [submitted, setSubmitted] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
 
   if (!isOpen) return null
 
+  const handleClose = () => {
+    setReason('')
+    setSubmitted(false)
+    setErrorMsg('')
+    onClose()
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!reason.trim()) return
+    if (!reason.trim() || submitting) return
 
     setSubmitting(true)
+    setErrorMsg('')
     try {
       const reporterId = getActiveProfileId() || undefined
       let saved = false
@@ -69,11 +79,10 @@ export function ReportModal({ isOpen, onClose, reportedId, reportedName }: Repor
         localStorage.setItem('mopani_reports', JSON.stringify(existingReports))
       }
 
-      alert(`Report submitted for ${reportedName}. It has been reserved in the admin Safety Inbox for review.`)
       setReason('')
-      onClose()
-    } catch (err: any) {
-      alert('Error submitting report: ' + err.message)
+      setSubmitted(true)
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to submit report right now.')
     } finally {
       setSubmitting(false)
     }
@@ -84,45 +93,79 @@ export function ReportModal({ isOpen, onClose, reportedId, reportedName }: Repor
       <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl">
         <div className="flex justify-between items-center mb-4">
           <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
-            <AlertTriangle className="w-5 h-5 text-amber-600" />
-            Report {reportedName}
+            {submitted ? (
+              <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+            ) : (
+              <AlertTriangle className="w-5 h-5 text-amber-600" />
+            )}
+            {submitted ? 'Report Submitted' : `Report ${reportedName}`}
           </h3>
-          <button onClick={onClose} className="p-1.5 text-gray-400 hover:text-gray-600 rounded-full hover:bg-gray-100">
+          <button
+            type="button"
+            onClick={handleClose}
+            aria-label="Close report modal"
+            className="p-1.5 text-gray-400 hover:text-gray-600 rounded-full hover:bg-gray-100"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <p className="text-xs text-gray-600 mb-4">
-          We take community safety extremely seriously. Please describe why you are reporting this profile (e.g. fake photo, scam, scammer asking for money, inappropriate content).
-        </p>
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <textarea
-            required
-            rows={4}
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            placeholder="Describe the issue in detail..."
-            className="w-full border border-gray-300 rounded-xl p-3 text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-          />
-
-          <div className="flex gap-3 justify-end">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-gray-600 bg-gray-100 hover:bg-gray-200 rounded-xl transition"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="px-5 py-2 text-sm font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-xl shadow-md transition flex items-center gap-2"
-            >
-              <Send className="w-4 h-4" /> {submitting ? 'Submitting...' : 'Submit Report'}
-            </button>
+        {submitted ? (
+          <div className="space-y-4">
+            <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs rounded-xl p-3.5 leading-relaxed">
+              Your report for <strong>{reportedName}</strong> has been reserved in the Admin Safety Inbox for review. Thank you for helping keep Mopani Singles safe.
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={handleClose}
+                className="px-5 py-2 text-sm font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded-xl shadow-sm transition"
+              >
+                Done
+              </button>
+            </div>
           </div>
-        </form>
+        ) : (
+          <>
+            <p className="text-xs text-gray-600 mb-4">
+              We take community safety extremely seriously. Please describe why you are reporting this profile (e.g. fake photo, scammer asking for money, inappropriate content).
+            </p>
+
+            {errorMsg && (
+              <div className="mb-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl p-2.5">
+                {errorMsg}
+              </div>
+            )}
+
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <textarea
+                required
+                rows={4}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="Describe the issue in detail..."
+                className="w-full border border-gray-300 rounded-xl p-3 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+              />
+
+              <div className="flex gap-3 justify-end">
+                <button
+                  type="button"
+                  onClick={handleClose}
+                  className="px-4 py-2 text-sm font-medium text-gray-600 bg-gray-100 hover:bg-gray-200 rounded-xl transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-5 py-2 text-sm font-semibold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-60 rounded-xl shadow-md transition flex items-center gap-2"
+                >
+                  <Send className="w-4 h-4" /> {submitting ? 'Submitting...' : 'Submit Report'}
+                </button>
+              </div>
+            </form>
+          </>
+        )}
       </div>
     </div>
   )

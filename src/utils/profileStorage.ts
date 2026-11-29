@@ -4,6 +4,7 @@ import {
   hydrateSupabaseFromServerConfig,
   supabase,
 } from '@/lib/supabase'
+import { uploadDataUrlToSupabase } from '@/lib/supabase/storage'
 
 export interface Profile {
   id: string
@@ -107,12 +108,24 @@ export async function saveProfileToSupabase(
 ): Promise<{
   profile: Profile
   syncedToSupabase: boolean
+  existingProfileId?: string
   error?: string
 }> {
   const payload = toSupabaseProfilePayload(profile)
   await hydrateSupabaseFromServerConfig()
 
-  const authToken = (options?.authToken || getVerifiedAuthToken(payload.email) || '').trim()
+  let authToken = (options?.authToken || getVerifiedAuthToken(payload.email) || '').trim()
+  if (!authToken && hasDirectClientSupabase()) {
+    try {
+      const { data } = await supabase.auth.getSession()
+      const sessionEmail = data?.session?.user?.email?.trim().toLowerCase() || ''
+      if (data?.session?.access_token && (!payload.email || sessionEmail === payload.email)) {
+        authToken = data.session.access_token
+      }
+    } catch {
+      // ignore session lookup failure
+    }
+  }
   let serverNetworkOrUnavailable = false
   let serverError: string | undefined
 
@@ -130,6 +143,7 @@ export async function saveProfileToSupabase(
     const json = (await res.json().catch(() => ({}))) as {
       ok?: boolean
       profile?: Profile
+      existingProfileId?: string
       error?: string
     }
     if (res.ok && json.ok && json.profile) {
@@ -149,13 +163,14 @@ export async function saveProfileToSupabase(
         syncedToSupabase: true,
       }
     }
-    if (res.status === 503) {
+    if (res.status === 503 || (res.status === 404 && !json.error)) {
       serverNetworkOrUnavailable = true
       serverError = json.error
     } else {
       return {
         profile,
         syncedToSupabase: false,
+        existingProfileId: json.existingProfileId,
         error: json.error || `Unable to sync profile to Supabase (HTTP ${res.status})`,
       }
     }
@@ -490,33 +505,127 @@ export function getProfileVerificationStatus(
 
 export async function requestProfileVerification(
   profileId: string,
-  selfieDataUrl: string
+  selfieDataUrl: string,
+  email?: string
 ): Promise<{ ok: boolean; profile?: Profile; error?: string }> {
+  let apiUnavailable = false
+  let apiError = ''
+
   try {
     const res = await fetch('/api/profiles/request-verification', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ profileId, selfieDataUrl }),
+      body: JSON.stringify({ profileId, email: email || '', selfieDataUrl }),
     })
-    const json = (await res.json().catch(() => ({}))) as {
-      ok?: boolean
-      profile?: Profile
-      error?: string
+    const contentType = res.headers.get('content-type') || ''
+    const isJson = contentType.includes('application/json')
+    const json = isJson
+      ? ((await res.json().catch(() => ({}))) as {
+          ok?: boolean
+          profile?: Profile
+          error?: string
+        })
+      : {}
+
+    if (res.ok && json.ok && json.profile) {
+      if (json.profile.id !== profileId) {
+        deleteMyProfile(profileId)
+      }
+      updateMyProfile(json.profile)
+      if (json.profile.id !== profileId) {
+        setActiveProfileId(json.profile.id)
+      }
+      return { ok: true, profile: json.profile }
     }
-    if (!res.ok || !json.ok || !json.profile) {
+
+    if (res.status === 503 || (!isJson && res.status === 404)) {
+      apiUnavailable = true
+      apiError = json.error || `Verification endpoint unavailable (HTTP ${res.status})`
+    } else {
       return {
         ok: false,
         error: json.error || `Verification request failed (HTTP ${res.status})`,
       }
     }
-    updateMyProfile(json.profile)
-    upsertLocalProfile(json.profile)
-    return { ok: true, profile: json.profile }
   } catch (err: unknown) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Unable to submit verification selfie',
+    apiUnavailable = true
+    apiError = err instanceof Error ? err.message : 'Unable to reach verification server'
+  }
+
+  // Fallback for static deployments without /api/* routes (e.g. static Vite hosting)
+  if (apiUnavailable) {
+    await hydrateSupabaseFromServerConfig()
+    if (hasDirectClientSupabase()) {
+      try {
+        const upload = await uploadDataUrlToSupabase(
+          selfieDataUrl,
+          'profiles',
+          `verifications/${profileId}/selfie-${Date.now()}.jpg`
+        )
+        const storedRef = upload.storedInSupabase
+          ? `profiles:${upload.path}`
+          : upload.url
+        const nowIso = new Date().toISOString()
+        const updatePayload = {
+          is_verified: false,
+          verification_status: 'pending',
+          verification_selfie_url: storedRef,
+          verification_requested_at: nowIso,
+          verification_reviewed_at: null,
+          verification_note: '',
+        }
+
+        let { data, error } = await supabase
+          .from('profiles')
+          .update(updatePayload)
+          .eq('id', profileId)
+          .select()
+          .maybeSingle()
+
+        const cleanEmail = (email || '').trim().toLowerCase()
+        if (!error && !data && cleanEmail) {
+          const emailFallback = await supabase
+            .from('profiles')
+            .update(updatePayload)
+            .ilike('email', cleanEmail)
+            .select()
+            .maybeSingle()
+          data = emailFallback.data
+          error = emailFallback.error
+        }
+
+        if (!error && data) {
+          const safeProfile = { ...(data as Record<string, unknown>) }
+          delete safeProfile.verification_selfie_url
+          const updatedProfile = safeProfile as unknown as Profile
+          if (updatedProfile.id !== profileId) {
+            deleteMyProfile(profileId)
+          }
+          updateMyProfile(updatedProfile)
+          if (updatedProfile.id !== profileId) {
+            setActiveProfileId(updatedProfile.id)
+          }
+          return { ok: true, profile: updatedProfile }
+        }
+        return {
+          ok: false,
+          error: error?.message || apiError || 'Profile not found on server',
+        }
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          error:
+            (err instanceof Error ? err.message : undefined) ||
+            apiError ||
+            'Unable to submit verification selfie',
+        }
+      }
     }
+  }
+
+  return {
+    ok: false,
+    error: apiError || 'Unable to submit verification selfie',
   }
 }
 
