@@ -22,6 +22,9 @@ export function setStoredAdminToken(token: string): void {
     } else {
       sessionStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY)
     }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('mopani-auth-changed'))
+    }
   } catch {
     // ignore storage errors
   }
@@ -30,6 +33,9 @@ export function setStoredAdminToken(token: string): void {
 export function clearStoredAdminToken(): void {
   try {
     sessionStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY)
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('mopani-auth-changed'))
+    }
   } catch {
     // ignore storage errors
   }

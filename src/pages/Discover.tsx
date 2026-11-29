@@ -11,6 +11,7 @@ import { LocalEventsSection } from '@/components/LocalEventsSection'
 import { useLocationDistances } from '@/hooks/useLocationDistances'
 import { formatDistanceKm, formatTravelDuration } from '@/lib/googleMaps'
 import {
+  AUTH_CHANGED_EVENT,
   Profile,
   fetchApprovedProfiles,
   getActiveProfile,
@@ -155,7 +156,16 @@ export function Discover({
       )
       .subscribe()
 
+    const handleAuthChanged = () => {
+      const nextId = getActiveProfileId()
+      setActiveProfileIdState(nextId)
+      setActiveProfile(getActiveProfile())
+      setSelectedGender(getSavedDiscoverGenderPreference(nextId))
+    }
+    window.addEventListener(AUTH_CHANGED_EVENT, handleAuthChanged)
+
     return () => {
+      window.removeEventListener(AUTH_CHANGED_EVENT, handleAuthChanged)
       supabase.removeChannel(channel)
     }
   }, [fetchProfiles])

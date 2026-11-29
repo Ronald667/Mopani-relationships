@@ -7,6 +7,7 @@ import {
   getLatestVerifiedEmailSession,
   getVerifiedAuthToken,
   sendEmailVerificationOtp,
+  setAccountPassword,
   verifyEmailOtpCode,
 } from '@/lib/supabase'
 import {
@@ -14,6 +15,7 @@ import {
   uploadProfilePhotoBlob,
 } from '@/lib/supabase/storage'
 import {
+  AUTH_CHANGED_EVENT,
   Profile,
   addMyProfile,
   generateProfileId,
@@ -31,6 +33,9 @@ import {
   ShieldCheck,
   UserPlus,
   KeyRound,
+  Eye,
+  EyeOff,
+  Lock,
 } from 'lucide-react'
 import { MOPANI_VILLAGES } from '@/data/mopaniLocations'
 
@@ -49,6 +54,8 @@ const initialFormState = {
   bio: '',
   whatsapp: '',
   email: '',
+  password: '',
+  confirmPassword: '',
   email_notifications: true,
   photo_url: '',
   consent_popia: false,
@@ -58,7 +65,8 @@ type RegistrationFormState = typeof initialFormState
 
 function savePendingDraft(form: RegistrationFormState): void {
   try {
-    sessionStorage.setItem(PENDING_DRAFT_KEY, JSON.stringify(form))
+    const { password: _pw, confirmPassword: _cpw, ...safeDraft } = form
+    sessionStorage.setItem(PENDING_DRAFT_KEY, JSON.stringify(safeDraft))
   } catch {
     // ignore storage quota errors
   }
@@ -113,6 +121,16 @@ export function Register({
   const [syncNotice, setSyncNotice] = useState('')
   const [showDiagnostics, setShowDiagnostics] = useState(false)
   const [restoreModalOpen, setRestoreModalOpen] = useState(false)
+  const [showPassword, setShowPassword] = useState(false)
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false)
+
+  useEffect(() => {
+    const handleAuthChanged = () => {
+      setExistingProfile(getMyProfiles()[0] || null)
+    }
+    window.addEventListener(AUTH_CHANGED_EVENT, handleAuthChanged)
+    return () => window.removeEventListener(AUTH_CHANGED_EVENT, handleAuthChanged)
+  }, [])
 
   useEffect(() => {
     if (cooldown <= 0) return
@@ -174,6 +192,17 @@ export function Register({
 
         if (!uploadResult.storedInSupabase && uploadResult.error) {
           setSyncNotice(`Profile published, with photo storage notice: ${uploadResult.error}`)
+        }
+
+        if (sourceForm.password && sourceForm.password.length >= 8) {
+          const pwRes = await setAccountPassword(sourceForm.password, authToken)
+          if (!pwRes.ok) {
+            setSyncNotice((prev) =>
+              prev
+                ? `${prev} Also note: ${pwRes.error || 'Please set your login password in My Profile.'}`
+                : pwRes.error || 'Profile published! You can set your login password inside My Profile.'
+            )
+          }
         }
 
         clearPendingDraft()
@@ -246,6 +275,15 @@ export function Register({
     const cleanEmail = form.email.trim().toLowerCase()
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return 'Please enter a valid email address for Supabase verification.'
+    }
+    if (!form.password || form.password.length < 8) {
+      return 'Please create a login password of at least 8 characters.'
+    }
+    if (form.password.length > 128) {
+      return 'Password must be 128 characters or fewer.'
+    }
+    if (form.password !== form.confirmPassword) {
+      return 'Passwords do not match.'
     }
     return null
   }
@@ -467,7 +505,7 @@ export function Register({
               onClick={() => setRestoreModalOpen(true)}
               className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-700 hover:text-rose-900 underline transition"
             >
-              <KeyRound className="w-3.5 h-3.5" /> Already have a profile? Sign in with Email
+              <KeyRound className="w-3.5 h-3.5" /> Already have a profile? Log in with Email &amp; Password
             </button>
             <button
               type="button"
@@ -760,6 +798,63 @@ export function Register({
                 />
                 <span>Send me an email alert whenever I receive a new private chat message</span>
               </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  Create Login Password (Min 8 chars) *
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    required
+                    minLength={8}
+                    maxLength={128}
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    placeholder="At least 8 characters"
+                    value={form.password}
+                    onChange={(e) => setForm({ ...form, password: e.target.value })}
+                    className="w-full min-h-[44px] border border-gray-300 rounded-xl pl-9 pr-11 py-2.5 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-gray-500 hover:text-gray-800 hover:bg-gray-100 transition"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  Confirm Password *
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    required
+                    minLength={8}
+                    maxLength={128}
+                    type={showConfirmPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    placeholder="Re-enter password"
+                    value={form.confirmPassword}
+                    onChange={(e) => setForm({ ...form, confirmPassword: e.target.value })}
+                    className="w-full min-h-[44px] border border-gray-300 rounded-xl pl-9 pr-11 py-2.5 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmPassword((prev) => !prev)}
+                    aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-gray-500 hover:text-gray-800 hover:bg-gray-100 transition"
+                  >
+                    {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
             </div>
 
             <div className="bg-rose-50/70 p-4 rounded-2xl border border-rose-200 flex items-start gap-3">

@@ -740,6 +740,143 @@ async function startServer() {
     }
   })
 
+  app.post('/api/auth/login-password', async (req: Request, res: Response) => {
+    if (!adminSupabase || !SUPABASE_URL) {
+      res.status(503).json({ ok: false, error: 'Server Supabase client is not configured' })
+      return
+    }
+    const clientKey = SAFE_CLIENT_SUPABASE_KEY || SUPABASE_SECRET_KEY
+    if (!clientKey) {
+      res.status(503).json({ ok: false, error: 'Server Supabase auth key is not configured' })
+      return
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      email?: unknown
+      password?: unknown
+    }
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
+    const password = typeof body.password === 'string' ? body.password : ''
+
+    if (!EMAIL_RE.test(email) || email.length > 150) {
+      res.status(400).json({ ok: false, error: 'Please enter a valid email address.' })
+      return
+    }
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ ok: false, error: 'Please enter your password.' })
+      return
+    }
+
+    try {
+      // Isolated ephemeral client so shared adminSupabase service-role auth header is never mutated
+      const authClient = createClient(SUPABASE_URL, clientKey, {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+        },
+      })
+      const { data, error } = await authClient.auth.signInWithPassword({
+        email,
+        password,
+      })
+
+      if (error || !data?.user?.email || !data?.session?.access_token) {
+        const rawMsg = error?.message || ''
+        const friendly = /invalid login credentials/i.test(rawMsg)
+          ? 'Invalid email or password. If you registered with a one-time code and have not set a password yet, sign in with a One-Time Email Code first.'
+          : rawMsg || 'Invalid email or password.'
+        res.status(401).json({ ok: false, error: friendly })
+        return
+      }
+
+      const confirmed = Boolean(data.user.email_confirmed_at || data.user.confirmed_at)
+      if (!confirmed) {
+        res.status(403).json({
+          ok: false,
+          error: 'Please verify your email address first using a verification code.',
+        })
+        return
+      }
+
+      res.json({
+        ok: true,
+        accessToken: data.session.access_token,
+        user: {
+          id: data.user.id,
+          email: data.user.email.toLowerCase(),
+        },
+      })
+    } catch (err: unknown) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to sign in right now.',
+      })
+    }
+  })
+
+  app.post('/api/auth/set-password', async (req: Request, res: Response) => {
+    if (!adminSupabase) {
+      res.status(503).json({ ok: false, error: 'Server Supabase client is not configured' })
+      return
+    }
+
+    const authHeader = req.headers.authorization || ''
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
+    if (!bearerToken) {
+      res.status(401).json({ ok: false, error: 'Authentication required to set a password.' })
+      return
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      password?: unknown
+    }
+    const password = typeof body.password === 'string' ? body.password : ''
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({
+        ok: false,
+        error: 'Password must be between 8 and 128 characters.',
+      })
+      return
+    }
+
+    try {
+      const { data: userData, error: userErr } = await adminSupabase.auth.getUser(bearerToken)
+      if (userErr || !userData?.user?.id || !userData.user.email) {
+        res.status(401).json({
+          ok: false,
+          error: 'Your verification session expired. Please verify your email code again.',
+        })
+        return
+      }
+
+      const confirmed = Boolean(userData.user.email_confirmed_at || userData.user.confirmed_at)
+      if (!confirmed) {
+        res.status(403).json({ ok: false, error: 'Please verify your email address first.' })
+        return
+      }
+
+      const { error: updateErr } = await adminSupabase.auth.admin.updateUserById(userData.user.id, {
+        password,
+        email_confirm: true,
+      })
+
+      if (updateErr) {
+        res.status(400).json({ ok: false, error: updateErr.message || 'Could not update password.' })
+        return
+      }
+
+      res.json({
+        ok: true,
+        email: userData.user.email.toLowerCase(),
+      })
+    } catch (err: unknown) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to save password.',
+      })
+    }
+  })
+
   app.get('/api/profiles', async (_req: Request, res: Response) => {
     if (!adminSupabase) {
       res.status(503).json({ ok: false, error: 'Server Supabase client is not configured' })

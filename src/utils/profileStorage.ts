@@ -401,12 +401,21 @@ export function getActiveProfile(): Profile | null {
   return profiles.find((p) => p.id === activeId) || profiles[0]
 }
 
+export const AUTH_CHANGED_EVENT = 'mopani-auth-changed'
+
+export function dispatchAuthChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(AUTH_CHANGED_EVENT))
+  }
+}
+
 export function addMyProfile(profile: Profile): Profile[] {
   // Enforce one profile per user
   const next = [profile]
   saveMyProfiles(next)
   localStorage.setItem(ACTIVE_PROFILE_ID_KEY, profile.id)
   upsertLocalProfile(profile)
+  dispatchAuthChanged()
   return next
 }
 
@@ -426,7 +435,15 @@ export function deleteMyProfile(id: string): Profile[] {
   saveMyProfiles(next)
   const localProfiles = getLocalProfiles().filter((p) => p.id !== id)
   localStorage.setItem(LOCAL_PROFILES_KEY, JSON.stringify(localProfiles))
+  dispatchAuthChanged()
   return next
+}
+
+export function clearActiveSessionProfiles(): void {
+  localStorage.removeItem(MY_PROFILES_KEY)
+  localStorage.removeItem(LEGACY_MY_PROFILE_KEY)
+  localStorage.removeItem(ACTIVE_PROFILE_ID_KEY)
+  dispatchAuthChanged()
 }
 
 export function getLocalProfiles(): Profile[] {

@@ -13,10 +13,18 @@ import { Admin } from './pages/Admin'
 import { Logo } from './components/Logo'
 import { SupabaseDiagnosticAlert } from './components/SupabaseDiagnosticAlert'
 import { getGoogleMapsApiKey, isGmpQuotaError } from './lib/googleMaps'
-import { consumeEmailVerificationFromUrl } from './lib/supabase'
-import { confirmBoostCheckout, restoreProfileByAuthToken } from './utils/profileStorage'
-import { PENDING_RESTORE_SESSION_KEY } from './components/RestoreProfileModal'
-import { exchangeSupabaseSessionForAdminToken, fetchAdminStatus } from './utils/adminSession'
+import { consumeEmailVerificationFromUrl, signOutAccountSession } from './lib/supabase'
+import {
+  clearActiveSessionProfiles,
+  confirmBoostCheckout,
+  restoreProfileByAuthToken,
+} from './utils/profileStorage'
+import { PENDING_RESTORE_SESSION_KEY, RestoreProfileModal } from './components/RestoreProfileModal'
+import {
+  clearStoredAdminToken,
+  exchangeSupabaseSessionForAdminToken,
+  fetchAdminStatus,
+} from './utils/adminSession'
 
 const GOOGLE_MAPS_LIBRARIES = ['marker', 'routes', 'places', 'geometry']
 
@@ -37,6 +45,7 @@ export default function App() {
   const [selectedChatRecipientId, setSelectedChatRecipientId] = useState<string>('')
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState<boolean>(false)
   const [boostBanner, setBoostBanner] = useState<{ ok: boolean; text: string } | null>(null)
+  const [loginModalOpen, setLoginModalOpen] = useState<boolean>(false)
   const [authLinkStatus, setAuthLinkStatus] = useState<{
     verified: boolean
     email?: string
@@ -135,6 +144,14 @@ export default function App() {
     setActiveTab('chat')
   }
 
+  const handleGlobalLogout = async () => {
+    await signOutAccountSession()
+    clearActiveSessionProfiles()
+    clearStoredAdminToken()
+    setBoostBanner({ ok: true, text: 'You have been logged out cleanly.' })
+    setActiveTab('discover')
+  }
+
   const content = (
     <div className="min-h-screen bg-gradient-to-br from-rose-50/60 via-gray-50 to-amber-50/40 flex flex-col font-sans text-gray-800">
       {mapsQuotaExceeded && (
@@ -154,7 +171,12 @@ export default function App() {
         </div>
       )}
 
-      <Navbar activeTab={activeTab} setActiveTab={setActiveTab} />
+      <Navbar
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        onOpenLogin={() => setLoginModalOpen(true)}
+        onLogout={() => void handleGlobalLogout()}
+      />
       <SupabaseDiagnosticAlert mode="banner" />
       {boostBanner && (
         <div
@@ -266,6 +288,32 @@ export default function App() {
           </div>
         </div>
       </footer>
+
+      <RestoreProfileModal
+        isOpen={loginModalOpen}
+        onClose={() => setLoginModalOpen(false)}
+        onRestored={(restoredProfile) => {
+          setLoginModalOpen(false)
+          setBoostBanner({
+            ok: true,
+            text: `Welcome back, ${restoredProfile.full_name}! You are now logged in.`,
+          })
+          setActiveTab('myprofile')
+        }}
+        onNeedsRegistration={(verifiedEmail) => {
+          setLoginModalOpen(false)
+          setAuthLinkStatus({ verified: true, email: verifiedEmail })
+          setActiveTab('register')
+        }}
+        onAdminSignIn={() => {
+          setLoginModalOpen(false)
+          setBoostBanner({
+            ok: true,
+            text: 'Admin session verified! Open My Profile for moderation or Messages for the Safety Reports Inbox.',
+          })
+          setActiveTab('myprofile')
+        }}
+      />
     </div>
   )
 

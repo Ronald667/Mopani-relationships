@@ -2,14 +2,22 @@ import React, { useEffect, useState } from 'react'
 import {
   AlertCircle,
   CheckCircle2,
+  Eye,
+  EyeOff,
   KeyRound,
+  Lock,
+  LogIn,
   MailCheck,
   RefreshCw,
   ShieldCheck,
   UserPlus,
   X,
 } from 'lucide-react'
-import { sendEmailVerificationOtp, verifyEmailOtpCode } from '@/lib/supabase'
+import {
+  sendEmailVerificationOtp,
+  signInWithEmailPassword,
+  verifyEmailOtpCode,
+} from '@/lib/supabase'
 import { Profile, restoreProfileByAuthToken } from '@/utils/profileStorage'
 import { fetchAdminStatus, setStoredAdminToken } from '@/utils/adminSession'
 
@@ -32,8 +40,11 @@ export function RestoreProfileModal({
   onNeedsRegistration,
   onAdminSignIn,
 }: RestoreProfileModalProps) {
+  const [authMode, setAuthMode] = useState<'password' | 'otp'>('password')
   const [step, setStep] = useState<'email' | 'otp' | 'missing'>('email')
   const [email, setEmail] = useState(initialEmail)
+  const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [otpCode, setOtpCode] = useState('')
   const [cooldown, setCooldown] = useState(0)
   const [sending, setSending] = useState(false)
@@ -46,8 +57,11 @@ export function RestoreProfileModal({
 
   useEffect(() => {
     if (!isOpen) return
+    setAuthMode('password')
     setStep('email')
     setEmail(initialEmail)
+    setPassword('')
+    setShowPassword(false)
     setOtpCode('')
     setErrorMsg('')
     setInfoMsg('')
@@ -67,6 +81,80 @@ export function RestoreProfileModal({
   }, [cooldown])
 
   if (!isOpen) return null
+
+  const completeSignInWithToken = async (cleanEmail: string, accessToken: string) => {
+    const restored = await restoreProfileByAuthToken(accessToken)
+    try {
+      sessionStorage.removeItem(PENDING_RESTORE_SESSION_KEY)
+    } catch {
+      // ignore
+    }
+
+    if (cleanEmail === adminEmail.toLowerCase()) {
+      try {
+        const adminLoginRes = await fetch('/api/admin/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: cleanEmail,
+            supabaseAccessToken: accessToken,
+          }),
+        })
+        const adminJson = (await adminLoginRes.json().catch(() => ({}))) as {
+          ok?: boolean
+          token?: string
+        }
+        if (adminLoginRes.ok && adminJson.ok && adminJson.token) {
+          setStoredAdminToken(adminJson.token)
+          setAdminSessionUnlocked(true)
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (!restored.ok) {
+      setErrorMsg(restored.error || 'Could not restore your profile.')
+      return
+    }
+
+    if (!restored.profile) {
+      setVerifiedEmptyEmail(restored.email || cleanEmail)
+      setStep('missing')
+      return
+    }
+
+    onRestored(restored.profile)
+  }
+
+  const handlePasswordLogin = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (verifying) return
+    setErrorMsg('')
+    setInfoMsg('')
+
+    const cleanEmail = email.trim().toLowerCase()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setErrorMsg('Please enter the email address linked to your profile.')
+      return
+    }
+    if (!password || password.length < 6) {
+      setErrorMsg('Please enter your password.')
+      return
+    }
+
+    setVerifying(true)
+    try {
+      const loginRes = await signInWithEmailPassword(cleanEmail, password)
+      if (!loginRes.ok || !loginRes.accessToken) {
+        setErrorMsg(loginRes.error || 'Invalid email or password.')
+        return
+      }
+      await completeSignInWithToken(cleanEmail, loginRes.accessToken)
+    } finally {
+      setVerifying(false)
+    }
+  }
 
   const handleSendCode = async (e?: React.FormEvent) => {
     if (e) e.preventDefault()
@@ -120,49 +208,7 @@ export function RestoreProfileModal({
         setErrorMsg(otpRes.error || 'Invalid or expired code. Please request a new code.')
         return
       }
-
-      const restored = await restoreProfileByAuthToken(otpRes.accessToken)
-      try {
-        sessionStorage.removeItem(PENDING_RESTORE_SESSION_KEY)
-      } catch {
-        // ignore
-      }
-
-      if (cleanEmail === adminEmail.toLowerCase()) {
-        try {
-          const adminLoginRes = await fetch('/api/admin/auth/login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              email: cleanEmail,
-              supabaseAccessToken: otpRes.accessToken,
-            }),
-          })
-          const adminJson = (await adminLoginRes.json().catch(() => ({}))) as {
-            ok?: boolean
-            token?: string
-          }
-          if (adminLoginRes.ok && adminJson.ok && adminJson.token) {
-            setStoredAdminToken(adminJson.token)
-            setAdminSessionUnlocked(true)
-          }
-        } catch {
-          // ignore
-        }
-      }
-
-      if (!restored.ok) {
-        setErrorMsg(restored.error || 'Could not restore your profile.')
-        return
-      }
-
-      if (!restored.profile) {
-        setVerifiedEmptyEmail(restored.email || cleanEmail)
-        setStep('missing')
-        return
-      }
-
-      onRestored(restored.profile)
+      await completeSignInWithToken(cleanEmail, otpRes.accessToken)
     } finally {
       setVerifying(false)
     }
@@ -177,7 +223,7 @@ export function RestoreProfileModal({
               <KeyRound className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-lg font-bold text-gray-900">Sign In &amp; Restore Profile</h3>
+              <h3 className="text-lg font-bold text-gray-900">Log In to Your Profile</h3>
               <p className="text-xs text-gray-500">Access your Mopani Singles profile on any device</p>
             </div>
           </div>
@@ -190,6 +236,43 @@ export function RestoreProfileModal({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {step !== 'missing' && (
+          <div className="grid grid-cols-2 gap-1.5 bg-gray-100 p-1 rounded-xl">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('password')
+                setStep('email')
+                setErrorMsg('')
+                setInfoMsg('')
+              }}
+              className={`min-h-[38px] rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+                authMode === 'password'
+                  ? 'bg-white text-rose-800 shadow-xs'
+                  : 'text-gray-600 hover:text-gray-900'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5" /> Email &amp; Password
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('otp')
+                setStep('email')
+                setErrorMsg('')
+                setInfoMsg('')
+              }}
+              className={`min-h-[38px] rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+                authMode === 'otp'
+                  ? 'bg-white text-rose-800 shadow-xs'
+                  : 'text-gray-600 hover:text-gray-900'
+              }`}
+            >
+              <MailCheck className="w-3.5 h-3.5" /> Email Code
+            </button>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="bg-red-50 border border-red-200 text-red-700 px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-start gap-2">
@@ -205,10 +288,78 @@ export function RestoreProfileModal({
           </div>
         )}
 
-        {step === 'email' && (
+        {authMode === 'password' && step !== 'missing' && (
+          <form onSubmit={handlePasswordLogin} className="space-y-4">
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Email Address
+              </label>
+              <input
+                required
+                type="email"
+                autoComplete="email"
+                placeholder="you@example.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full min-h-[44px] border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Password
+              </label>
+              <div className="relative">
+                <input
+                  required
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  placeholder="Enter your password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full min-h-[44px] border border-gray-300 rounded-xl pl-3.5 pr-11 py-2.5 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-gray-500 hover:text-gray-800 hover:bg-gray-100 transition"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={verifying}
+              className="w-full min-h-[46px] bg-rose-700 hover:bg-rose-800 disabled:opacity-60 text-white font-bold px-4 py-3 rounded-xl shadow-md transition flex items-center justify-center gap-2 text-sm"
+            >
+              <LogIn className="w-4 h-4" />
+              {verifying ? 'Logging In...' : 'Log In'}
+            </button>
+
+            <div className="text-center pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('otp')
+                  setStep('email')
+                  setErrorMsg('')
+                  setInfoMsg('')
+                }}
+                className="text-xs font-semibold text-rose-700 hover:text-rose-900 underline"
+              >
+                Forgot password or no password set yet? Sign in with Email Code
+              </button>
+            </div>
+          </form>
+        )}
+
+        {authMode === 'otp' && step === 'email' && (
           <form onSubmit={handleSendCode} className="space-y-4">
             <p className="text-xs sm:text-sm text-gray-600 leading-relaxed">
-              Enter the email address you verified when registering. We will send a one-time code to restore your profile, Boost points, and private chats on this device.
+              Enter your registered email address to receive a one-time sign-in code. Once signed in, you can set or update your login password anytime in My Profile.
             </p>
             <div>
               <label className="block text-xs font-semibold text-gray-700 mb-1">
@@ -234,7 +385,7 @@ export function RestoreProfileModal({
           </form>
         )}
 
-        {step === 'otp' && (
+        {authMode === 'otp' && step === 'otp' && (
           <form onSubmit={handleVerifyAndRestore} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold text-gray-700 mb-1">
@@ -257,7 +408,7 @@ export function RestoreProfileModal({
               disabled={verifying || !otpCode.trim()}
               className="w-full min-h-[46px] bg-rose-700 hover:bg-rose-800 disabled:opacity-60 text-white font-bold px-4 py-3 rounded-xl shadow-md transition text-sm"
             >
-              {verifying ? 'Restoring Profile...' : 'Verify & Restore Profile'}
+              {verifying ? 'Restoring Profile...' : 'Verify & Log In'}
             </button>
 
             <div className="flex items-center justify-between text-xs pt-1">

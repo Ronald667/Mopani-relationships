@@ -1,12 +1,44 @@
+import { useEffect, useState } from 'react'
 import { Logo } from './Logo'
-import { Users, UserPlus, ShieldAlert, Trash2, Sparkles, MessageCircle, User } from 'lucide-react'
+import {
+  Users,
+  UserPlus,
+  ShieldAlert,
+  Trash2,
+  Sparkles,
+  MessageCircle,
+  User,
+  LogIn,
+  LogOut,
+} from 'lucide-react'
+import { AUTH_CHANGED_EVENT, getMyProfiles } from '@/utils/profileStorage'
+import { getStoredAdminToken } from '@/utils/adminSession'
 
 interface NavbarProps {
   activeTab: string
   setActiveTab: (tab: string) => void
+  onOpenLogin: () => void
+  onLogout: () => void
 }
 
-export function Navbar({ activeTab, setActiveTab }: NavbarProps) {
+function checkIsSignedIn(): boolean {
+  return getMyProfiles().length > 0 || Boolean(getStoredAdminToken())
+}
+
+export function Navbar({ activeTab, setActiveTab, onOpenLogin, onLogout }: NavbarProps) {
+  const [isSignedIn, setIsSignedIn] = useState<boolean>(() => checkIsSignedIn())
+
+  useEffect(() => {
+    const sync = () => setIsSignedIn(checkIsSignedIn())
+    sync()
+    window.addEventListener(AUTH_CHANGED_EVENT, sync)
+    window.addEventListener('storage', sync)
+    return () => {
+      window.removeEventListener(AUTH_CHANGED_EVENT, sync)
+      window.removeEventListener('storage', sync)
+    }
+  }, [])
+
   return (
     <header className="bg-white/95 backdrop-blur-md border-b border-rose-100 sticky top-0 z-40 shadow-xs">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -71,16 +103,18 @@ export function Navbar({ activeTab, setActiveTab }: NavbarProps) {
               <User className="w-4 h-4" /> My Profile
             </button>
 
-            <button
-              onClick={() => setActiveTab('register')}
-              className={`px-3 py-2 rounded-xl text-sm font-semibold transition flex items-center gap-1.5 ${
-                activeTab === 'register'
-                  ? 'bg-rose-700 text-white shadow-md shadow-rose-700/20'
-                  : 'text-gray-600 hover:bg-rose-50 hover:text-rose-700'
-              }`}
-            >
-              <UserPlus className="w-4 h-4" /> Create Profile
-            </button>
+            {!isSignedIn && (
+              <button
+                onClick={() => setActiveTab('register')}
+                className={`px-3 py-2 rounded-xl text-sm font-semibold transition flex items-center gap-1.5 ${
+                  activeTab === 'register'
+                    ? 'bg-rose-700 text-white shadow-md shadow-rose-700/20'
+                    : 'text-gray-600 hover:bg-rose-50 hover:text-rose-700'
+                }`}
+              >
+                <UserPlus className="w-4 h-4" /> Create Profile
+              </button>
+            )}
 
             <button
               onClick={() => setActiveTab('safety')}
@@ -103,6 +137,24 @@ export function Navbar({ activeTab, setActiveTab }: NavbarProps) {
             >
               <Trash2 className="w-4 h-4" /> Delete
             </button>
+
+            {isSignedIn ? (
+              <button
+                type="button"
+                onClick={onLogout}
+                className="ml-1 px-3 py-2 rounded-xl text-sm font-bold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 transition flex items-center gap-1.5"
+              >
+                <LogOut className="w-4 h-4" /> Log Out
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenLogin}
+                className="ml-1 px-3.5 py-2 rounded-xl text-sm font-bold text-white bg-gray-900 hover:bg-black transition flex items-center gap-1.5 shadow-xs"
+              >
+                <LogIn className="w-4 h-4" /> Log In
+              </button>
+            )}
           </nav>
 
           {/* Mobile menu button */}
@@ -113,12 +165,23 @@ export function Navbar({ activeTab, setActiveTab }: NavbarProps) {
             >
               My Profile
             </button>
-            <button
-              onClick={() => setActiveTab('matches')}
-              className="bg-amber-500 text-gray-900 text-xs font-bold px-2.5 py-2 rounded-xl shadow-xs"
-            >
-              Matches
-            </button>
+            {isSignedIn ? (
+              <button
+                type="button"
+                onClick={onLogout}
+                className="bg-red-50 border border-red-200 text-red-700 text-xs font-bold px-2.5 py-2 rounded-xl shadow-xs flex items-center gap-1"
+              >
+                <LogOut className="w-3.5 h-3.5" /> Log Out
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenLogin}
+                className="bg-gray-900 text-white text-xs font-bold px-2.5 py-2 rounded-xl shadow-xs flex items-center gap-1"
+              >
+                <LogIn className="w-3.5 h-3.5" /> Log In
+              </button>
+            )}
           </div>
         </div>
 
@@ -156,14 +219,16 @@ export function Navbar({ activeTab, setActiveTab }: NavbarProps) {
           >
             My Profile
           </button>
-          <button
-            onClick={() => setActiveTab('register')}
-            className={`whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-              activeTab === 'register' ? 'bg-rose-700 text-white' : 'bg-gray-100 text-gray-700'
-            }`}
-          >
-            Register
-          </button>
+          {!isSignedIn && (
+            <button
+              onClick={() => setActiveTab('register')}
+              className={`whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                activeTab === 'register' ? 'bg-rose-700 text-white' : 'bg-gray-100 text-gray-700'
+              }`}
+            >
+              Register
+            </button>
+          )}
           <button
             onClick={() => setActiveTab('safety')}
             className={`whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition ${

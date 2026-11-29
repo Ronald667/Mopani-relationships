@@ -1,5 +1,13 @@
 import React, { useState, useEffect } from 'react'
-import { hasDirectClientSupabase, supabase } from '@/lib/supabase'
+import {
+  getVerifiedAuthToken,
+  hasDirectClientSupabase,
+  sendEmailVerificationOtp,
+  setAccountPassword,
+  signOutAccountSession,
+  supabase,
+  verifyEmailOtpCode,
+} from '@/lib/supabase'
 import {
   deleteStorageFileByUrl,
   uploadDataUrlToSupabase,
@@ -13,7 +21,9 @@ import { SelfieVerificationModal } from '@/components/SelfieVerificationModal'
 import { BoostModal } from '@/components/BoostModal'
 import { RestoreProfileModal } from '@/components/RestoreProfileModal'
 import {
+  AUTH_CHANGED_EVENT,
   Profile,
+  clearActiveSessionProfiles,
   deleteMyProfile,
   deleteProfileOnSupabase,
   getActiveProfileId,
@@ -44,10 +54,14 @@ import {
   Coins,
   KeyRound,
   Inbox,
+  LogOut,
+  Lock,
+  Eye,
+  EyeOff,
 } from 'lucide-react'
 import { MOPANI_VILLAGES } from '@/data/mopaniLocations'
 import { Admin } from '@/pages/Admin'
-import { fetchAdminStatus, getStoredAdminToken } from '@/utils/adminSession'
+import { clearStoredAdminToken, fetchAdminStatus, getStoredAdminToken } from '@/utils/adminSession'
 
 const VILLAGES = MOPANI_VILLAGES
 
@@ -79,6 +93,17 @@ export function MyProfile({
   const [profileSubView, setProfileSubView] = useState<'profile' | 'admin'>(() =>
     getStoredAdminToken() && getMyProfiles().length === 0 ? 'admin' : 'profile'
   )
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmNewPassword, setConfirmNewPassword] = useState('')
+  const [showNewPassword, setShowNewPassword] = useState(false)
+  const [showConfirmNewPassword, setShowConfirmNewPassword] = useState(false)
+  const [savingPassword, setSavingPassword] = useState(false)
+  const [passwordError, setPasswordError] = useState('')
+  const [passwordSuccess, setPasswordSuccess] = useState('')
+  const [passwordNeedsOtp, setPasswordNeedsOtp] = useState(false)
+  const [passwordOtpSent, setPasswordOtpSent] = useState(false)
+  const [passwordOtpCode, setPasswordOtpCode] = useState('')
+  const [sendingPwOtp, setSendingPwOtp] = useState(false)
 
   useEffect(() => {
     const load = async () => {
@@ -103,6 +128,25 @@ export function MyProfile({
     void fetchAdminStatus().then((status) => {
       setAdminEmail(status.adminEmail)
     })
+
+    const handleAuthChanged = () => {
+      const nextList = getMyProfiles()
+      setProfiles(nextList)
+      setHasAdminSession(Boolean(getStoredAdminToken()))
+      if (nextList.length === 0) {
+        setSelectedId('')
+        setFormData(null)
+        setIsEditing(false)
+        setProfileSubView(getStoredAdminToken() ? 'admin' : 'profile')
+      } else {
+        const activeId = getActiveProfileId()
+        const chosen = nextList.find((p) => p.id === activeId) || nextList[0]
+        setSelectedId(chosen.id)
+        setFormData(chosen)
+      }
+    }
+    window.addEventListener(AUTH_CHANGED_EVENT, handleAuthChanged)
+    return () => window.removeEventListener(AUTH_CHANGED_EVENT, handleAuthChanged)
   }, [])
 
   const selectedProfile = profiles.find((p) => p.id === selectedId) || profiles[0] || null
@@ -262,6 +306,102 @@ export function MyProfile({
     }
   }
 
+  const handleLogout = async () => {
+    await signOutAccountSession()
+    clearActiveSessionProfiles()
+    clearStoredAdminToken()
+    setProfiles([])
+    setSelectedId('')
+    setFormData(null)
+    setIsEditing(false)
+    setConfirmingDelete(false)
+    setHasAdminSession(false)
+    setProfileSubView('profile')
+    setNewPassword('')
+    setConfirmNewPassword('')
+    setPasswordError('')
+    setPasswordSuccess('')
+    setPasswordNeedsOtp(false)
+    setPasswordOtpSent(false)
+    setPasswordOtpCode('')
+    setFeedback('You have logged out of your account.')
+  }
+
+  const handleSendPasswordOtp = async () => {
+    const targetEmail = (selectedProfile?.email || '').trim().toLowerCase()
+    if (!targetEmail) {
+      setPasswordError('Please add and verify an email address on your profile first.')
+      return
+    }
+    setSendingPwOtp(true)
+    setPasswordError('')
+    setPasswordSuccess('')
+    try {
+      const res = await sendEmailVerificationOtp(targetEmail)
+      if (!res.ok) {
+        setPasswordError(res.error || 'Could not send verification code.')
+        return
+      }
+      setPasswordOtpSent(true)
+      setPasswordSuccess(`Verification code sent to ${targetEmail}. Enter it below with your new password.`)
+    } finally {
+      setSendingPwOtp(false)
+    }
+  }
+
+  const handleSavePassword = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setPasswordError('')
+    setPasswordSuccess('')
+
+    if (newPassword.length < 8) {
+      setPasswordError('Password must be at least 8 characters long.')
+      return
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPasswordError('Passwords do not match.')
+      return
+    }
+
+    const targetEmail = (selectedProfile?.email || '').trim().toLowerCase()
+    if (!targetEmail) {
+      setPasswordError('Please verify an email address on your profile first.')
+      return
+    }
+
+    setSavingPassword(true)
+    try {
+      let token = getVerifiedAuthToken(targetEmail)
+
+      if (passwordNeedsOtp && passwordOtpCode.trim()) {
+        const otpRes = await verifyEmailOtpCode(targetEmail, passwordOtpCode)
+        if (!otpRes.ok || !otpRes.accessToken) {
+          setPasswordError(otpRes.error || 'Invalid or expired verification code.')
+          return
+        }
+        token = otpRes.accessToken
+      }
+
+      const res = await setAccountPassword(newPassword, token || undefined)
+      if (!res.ok) {
+        if (res.needsReauth) {
+          setPasswordNeedsOtp(true)
+        }
+        setPasswordError(res.error || 'Could not update password.')
+        return
+      }
+
+      setNewPassword('')
+      setConfirmNewPassword('')
+      setPasswordNeedsOtp(false)
+      setPasswordOtpSent(false)
+      setPasswordOtpCode('')
+      setPasswordSuccess('Login password saved! You can now log in with your email and password.')
+    } finally {
+      setSavingPassword(false)
+    }
+  }
+
   if (profiles.length === 0 && hasAdminSession && profileSubView === 'admin') {
     return (
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
@@ -282,6 +422,13 @@ export function MyProfile({
             >
               <Inbox className="w-4 h-4" /> Open Reports Inbox
             </button>
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="min-h-[42px] bg-white border border-red-200 hover:bg-red-50 text-red-700 text-xs font-bold px-4 py-2 rounded-xl shadow-xs transition flex items-center gap-1.5"
+            >
+              <LogOut className="w-4 h-4" /> Log Out
+            </button>
           </div>
         </div>
         <Admin
@@ -301,24 +448,30 @@ export function MyProfile({
           <div className="w-16 h-16 bg-rose-100 text-rose-700 rounded-full flex items-center justify-center mx-auto">
             <User className="w-8 h-8" />
           </div>
-          <h2 className="text-2xl font-black text-gray-900">No Profile Created Yet</h2>
+          {feedback && (
+            <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-2">
+              <Check className="w-4 h-4 shrink-0" />
+              <span>{feedback}</span>
+            </div>
+          )}
+          <h2 className="text-2xl font-black text-gray-900">Sign In or Create Profile</h2>
           <p className="text-xs text-gray-500">
-            Create your Mopani Singles profile to browse matches, request selfie verification, and send private messages. One profile is allowed per user.
+            Log in with your email and password to access your Mopani Singles profile, or create a new profile to browse matches and send private messages.
           </p>
           <div className="space-y-2.5">
             <button
-              onClick={onGoRegister}
-              className="w-full min-h-[44px] bg-rose-700 hover:bg-rose-800 text-white font-bold py-3 rounded-2xl shadow-md transition text-sm"
-            >
-              Create Your Profile Now
-            </button>
-            <button
               type="button"
               onClick={() => setRestoreModalOpen(true)}
-              className="w-full min-h-[44px] bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-950 font-bold py-3 rounded-2xl transition text-sm flex items-center justify-center gap-2"
+              className="w-full min-h-[44px] bg-rose-700 hover:bg-rose-800 text-white font-bold py-3 rounded-2xl shadow-md transition text-sm flex items-center justify-center gap-2"
             >
-              <KeyRound className="w-4 h-4 text-rose-700" />
-              Sign In / Restore Existing Profile
+              <KeyRound className="w-4 h-4" />
+              Log In with Email &amp; Password
+            </button>
+            <button
+              onClick={onGoRegister}
+              className="w-full min-h-[44px] bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-950 font-bold py-3 rounded-2xl transition text-sm"
+            >
+              Create Your Profile Now
             </button>
           </div>
         </div>
@@ -384,13 +537,20 @@ export function MyProfile({
             onClick={() => setRestoreModalOpen(true)}
             className="min-h-[44px] bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 text-xs font-semibold px-3.5 py-2 rounded-xl shadow-xs transition flex items-center gap-1.5"
           >
-            <KeyRound className="w-3.5 h-3.5 text-rose-700" /> Switch / Restore Account
+            <KeyRound className="w-3.5 h-3.5 text-rose-700" /> Switch Account
           </button>
           <button
             onClick={onOpenChat}
             className="min-h-[44px] bg-white border border-rose-200 hover:bg-rose-50 text-rose-700 text-xs font-bold px-4 py-2 rounded-xl shadow-xs transition flex items-center gap-1.5"
           >
             <MessageCircle className="w-4 h-4" /> Open Private Messages
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleLogout()}
+            className="min-h-[44px] bg-white border border-red-200 hover:bg-red-50 text-red-700 text-xs font-bold px-3.5 py-2 rounded-xl shadow-xs transition flex items-center gap-1.5"
+          >
+            <LogOut className="w-4 h-4" /> Log Out
           </button>
         </div>
       </div>
@@ -670,6 +830,131 @@ export function MyProfile({
                   </div>
                 </div>
               )}
+
+              <div className="bg-white p-4 rounded-2xl border border-gray-200 space-y-3">
+                <div className="space-y-1">
+                  <h3 className="text-sm font-bold text-gray-900 flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-rose-700" />
+                    <span>Account Login Password</span>
+                  </h3>
+                  <p className="text-xs text-gray-600">
+                    Set or change your password so you can log in quickly using your email and password on any device.
+                  </p>
+                </div>
+
+                {passwordError && (
+                  <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-xl text-xs font-semibold flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{passwordError}</span>
+                  </div>
+                )}
+
+                {passwordSuccess && (
+                  <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-3 py-2 rounded-xl text-xs font-semibold flex items-start gap-2">
+                    <Check className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{passwordSuccess}</span>
+                  </div>
+                )}
+
+                <form onSubmit={handleSavePassword} className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">
+                        New Password (Min 8 chars)
+                      </label>
+                      <div className="relative">
+                        <input
+                          required
+                          minLength={8}
+                          maxLength={128}
+                          type={showNewPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          placeholder="At least 8 characters"
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                          className="w-full min-h-[42px] border border-gray-300 rounded-xl pl-3 pr-10 py-2 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowNewPassword((prev) => !prev)}
+                          aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-gray-500 hover:text-gray-800 hover:bg-gray-100 transition"
+                        >
+                          {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">
+                        Confirm New Password
+                      </label>
+                      <div className="relative">
+                        <input
+                          required
+                          minLength={8}
+                          maxLength={128}
+                          type={showConfirmNewPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          placeholder="Re-enter new password"
+                          value={confirmNewPassword}
+                          onChange={(e) => setConfirmNewPassword(e.target.value)}
+                          className="w-full min-h-[42px] border border-gray-300 rounded-xl pl-3 pr-10 py-2 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowConfirmNewPassword((prev) => !prev)}
+                          aria-label={showConfirmNewPassword ? 'Hide confirm password' : 'Show confirm password'}
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-gray-500 hover:text-gray-800 hover:bg-gray-100 transition"
+                        >
+                          {showConfirmNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {passwordNeedsOtp && selectedProfile.email && (
+                    <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-2">
+                      <p className="text-xs text-amber-950 font-medium">
+                        Confirm it&apos;s you by verifying a one-time code sent to <strong>{selectedProfile.email}</strong>.
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={sendingPwOtp}
+                          onClick={() => void handleSendPasswordOtp()}
+                          className="min-h-[38px] bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-bold px-3.5 py-2 rounded-lg transition"
+                        >
+                          {sendingPwOtp ? 'Sending Code...' : passwordOtpSent ? 'Resend Email Code' : 'Send Email Code'}
+                        </button>
+                        {passwordOtpSent && (
+                          <input
+                            required
+                            type="text"
+                            inputMode="numeric"
+                            placeholder="Enter email code"
+                            value={passwordOtpCode}
+                            onChange={(e) =>
+                              setPasswordOtpCode(e.target.value.replace(/[^0-9a-zA-Z]/g, '').slice(0, 12))
+                            }
+                            className="flex-1 min-w-[140px] min-h-[38px] border border-amber-300 bg-white rounded-lg px-3 py-1.5 text-sm font-mono tracking-wider"
+                          />
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={savingPassword}
+                      className="min-h-[40px] bg-gray-900 hover:bg-black disabled:opacity-60 text-white text-xs font-bold px-4 py-2 rounded-xl transition flex items-center gap-1.5"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      {savingPassword ? 'Saving Password...' : 'Save Login Password'}
+                    </button>
+                  </div>
+                </form>
+              </div>
 
               <div className="bg-rose-50/60 p-4 rounded-2xl border border-rose-100 flex flex-wrap items-center justify-between gap-3">
                 <div className="space-y-1.5">
