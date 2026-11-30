@@ -432,3 +432,37 @@ export async function signOutAccountSession(): Promise<void> {
   }
 }
 
+export async function signInWithGoogle(): Promise<{ ok: boolean; error?: string }> {
+  await hydrateSupabaseFromServerConfig()
+  if (!hasDirectClientSupabase()) {
+    return {
+      ok: false,
+      error: 'Google Sign-In requires Supabase direct client configuration.',
+    }
+  }
+  const redirectTo =
+    typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : undefined
+
+  try {
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo,
+        queryParams: {
+          access_type: 'offline',
+          prompt: 'select_account',
+        },
+      },
+    })
+    if (error) {
+      return { ok: false, error: error.message }
+    }
+    return { ok: true }
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to launch Google Sign-In',
+    }
+  }
+}
+

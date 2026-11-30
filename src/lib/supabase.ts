@@ -15,6 +15,7 @@ export {
   signInWithEmailPassword,
   setAccountPassword,
   signOutAccountSession,
+  signInWithGoogle,
   getVerifiedAuthToken,
   setVerifiedAuthToken,
   getLatestVerifiedEmailSession,

@@ -13,7 +13,7 @@ import { Admin } from './pages/Admin'
 import { Logo } from './components/Logo'
 import { SupabaseDiagnosticAlert } from './components/SupabaseDiagnosticAlert'
 import { getGoogleMapsApiKey, isGmpQuotaError } from './lib/googleMaps'
-import { consumeEmailVerificationFromUrl, signOutAccountSession } from './lib/supabase'
+import { consumeEmailVerificationFromUrl, signOutAccountSession, supabase, setVerifiedAuthToken, hasDirectClientSupabase } from './lib/supabase'
 import {
   clearActiveSessionProfiles,
   confirmBoostCheckout,
@@ -69,6 +69,44 @@ export default function App() {
 
   useEffect(() => {
     let active = true
+    
+    // Check direct Supabase OAuth session on mount (e.g. Google sign in return)
+    if (hasDirectClientSupabase()) {
+      supabase.auth.getSession().then(async ({ data }) => {
+        if (!active || !data?.session?.access_token) return
+        const accessToken = data.session.access_token
+        const userEmail = data.session.user?.email || ''
+        const authUserId = data.session.user?.id || ''
+        const fullName =
+          data.session.user?.user_metadata?.full_name ||
+          data.session.user?.user_metadata?.name ||
+          ''
+        if (accessToken && userEmail) {
+          setVerifiedAuthToken(userEmail, accessToken, authUserId)
+          const restored = await restoreProfileByAuthToken(accessToken)
+          if (!active) return
+          if (restored.ok && restored.profile) {
+            setBoostBanner({
+              ok: true,
+              text: `Welcome back, ${restored.profile.full_name}! Signed in with Google.`,
+            })
+            setActiveTab('myprofile')
+            return
+          }
+          if (restored.ok && !restored.profile) {
+            try {
+              sessionStorage.setItem('mopani_google_oauth_name', fullName)
+            } catch {
+              // ignore
+            }
+            setAuthLinkStatus({ verified: true, email: userEmail })
+            setActiveTab('register')
+            return
+          }
+        }
+      }).catch(() => {})
+    }
+
     void consumeEmailVerificationFromUrl().then(async (res) => {
       if (!active || !res) return
       let pendingRestore = false
