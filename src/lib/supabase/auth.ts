@@ -455,13 +455,21 @@ export async function signInWithGoogle(): Promise<{ ok: boolean; error?: string 
       },
     })
     if (error) {
-      return { ok: false, error: error.message }
+      const msg = error.message || ''
+      const friendly = /unsupported provider|provider is not enabled/i.test(msg)
+        ? 'Google Sign-In is not enabled in your Supabase project yet. Please open your Supabase Dashboard -> Authentication -> Providers -> Google, enable it, and save your credentials.'
+        : msg
+      return { ok: false, error: friendly }
     }
     return { ok: true }
   } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Unable to launch Google Sign-In'
+    const friendly = /unsupported provider|provider is not enabled/i.test(msg)
+      ? 'Google Sign-In is not enabled in your Supabase project yet. Please open your Supabase Dashboard -> Authentication -> Providers -> Google, enable it, and save your credentials.'
+      : msg
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Unable to launch Google Sign-In',
+      error: friendly,
     }
   }
 }

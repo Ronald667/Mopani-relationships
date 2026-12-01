@@ -541,8 +541,8 @@ export function Discover({
 
                   <div className="absolute top-3 left-3 flex gap-2">
                     {isProfileIdentityVerified(p) ? (
-                      <span className="bg-emerald-700/90 backdrop-blur-md text-white text-xs px-2.5 py-1 rounded-full font-semibold flex items-center gap-1 shadow-sm">
-                        <BadgeCheck className="w-3.5 h-3.5 text-emerald-200" /> Verified
+                      <span className="bg-gradient-to-r from-emerald-600 to-teal-700 backdrop-blur-md text-white text-xs px-3 py-1 rounded-full font-bold flex items-center gap-1.5 shadow-md border border-emerald-400/40">
+                        <ShieldCheck className="w-4 h-4 text-amber-300" /> Trust Verified
                       </span>
                     ) : (
                       <span className="bg-black/50 backdrop-blur-md text-white text-xs px-2.5 py-1 rounded-full font-medium flex items-center gap-1">
