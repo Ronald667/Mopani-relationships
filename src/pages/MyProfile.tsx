@@ -33,6 +33,7 @@ import {
   isProfileBoosted,
   isProfileEmailVerified,
   isProfileIdentityVerified,
+  isProfileVerifiedForConnect,
   saveProfileToSupabase,
   syncMyProfilesStatus,
   updateMyProfile,
@@ -695,9 +696,17 @@ export function MyProfile({
                   <span>
                     {selectedProfile.full_name}, {selectedProfile.age}
                   </span>
-                  {isIdentityVerified && (
-                    <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
-                      <BadgeCheck className="w-5 h-5 text-emerald-600" /> Verified
+                  {isIdentityVerified ? (
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
+                      <ShieldCheck className="w-4 h-4 text-emerald-600" /> Trust Verified
+                    </span>
+                  ) : isProfileEmailVerified(selectedProfile) ? (
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-sky-700 bg-sky-50 border border-sky-200 px-2.5 py-1 rounded-full">
+                      <MailCheck className="w-4 h-4 text-sky-600" /> Email Verified
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-full">
+                      <AlertCircle className="w-4 h-4 text-amber-600" /> Not Verified
                     </span>
                   )}
                 </h1>
@@ -705,6 +714,36 @@ export function MyProfile({
                   <MapPin className="w-3.5 h-3.5" /> {selectedProfile.village}, {selectedProfile.municipality} · {selectedProfile.language} · {selectedProfile.intention} · {selectedProfile.gender}
                 </p>
               </div>
+
+              {!isProfileVerifiedForConnect(selectedProfile) && (
+                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <p className="text-xs sm:text-sm font-bold text-amber-950 flex items-center gap-1.5">
+                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>Your profile is marked Not Verified on Discover</span>
+                    </p>
+                    <p className="text-xs text-amber-900">
+                      Connecting and messaging other members is locked until you verify using either your Email (instant) or Selfie (admin review).
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setVerifyModalOpen(true)}
+                      className="min-h-[38px] bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition inline-flex items-center gap-1.5"
+                    >
+                      <MailCheck className="w-3.5 h-3.5" /> Verify Email
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelfieModalOpen(true)}
+                      className="min-h-[38px] bg-gray-900 hover:bg-black text-white text-xs font-bold px-3.5 py-2 rounded-xl transition inline-flex items-center gap-1.5"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-amber-300" /> Verify Selfie
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="bg-gray-50 p-4 rounded-2xl border border-gray-100">
                 <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-1">My Bio</h3>
@@ -717,7 +756,7 @@ export function MyProfile({
                     {identityStatus === 'verified' ? (
                       <>
                         <BadgeCheck className="w-4 h-4 text-emerald-600" />
-                        <span>Profile Status: Verified</span>
+                        <span>Selfie Status: Trust Verified</span>
                       </>
                     ) : identityStatus === 'pending' ? (
                       <>
@@ -732,29 +771,29 @@ export function MyProfile({
                     ) : (
                       <>
                         <ShieldCheck className="w-4 h-4 text-rose-700" />
-                        <span>Identity Verification</span>
+                        <span>Selfie Identity Verification (No Email Needed)</span>
                       </>
                     )}
                   </h3>
                   <p className="text-xs text-gray-600 leading-relaxed">
                     {identityStatus === 'verified'
-                      ? 'Your selfie was approved by an admin. Other members see your Verified status on Discover and Matches.'
+                      ? 'Your selfie was approved by an admin. Other members see your Trust Verified badge on Discover and Matches.'
                       : identityStatus === 'pending'
                       ? `Selfie submitted${
                           selectedProfile.verification_requested_at
                             ? ` on ${new Date(selectedProfile.verification_requested_at).toLocaleDateString()}`
                             : ''
-                        }. Your status will update to Verified once approved by an admin.`
+                        }. Your status will update to Trust Verified and unlock connecting once approved by an admin.`
                       : identityStatus === 'rejected'
                       ? selectedProfile.verification_note ||
                         'Your previous selfie could not be verified. Please upload a clearer selfie.'
-                      : 'Upload a quick selfie for manual admin verification to mark your profile status as Verified.'}
+                      : 'Upload a quick selfie for manual admin verification to earn the Trust Verified badge and unlock connecting without needing an email.'}
                   </p>
                 </div>
 
                 {identityStatus === 'verified' ? (
                   <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700">
-                    <BadgeCheck className="w-4 h-4" /> Verified
+                    <BadgeCheck className="w-4 h-4" /> Trust Verified
                   </span>
                 ) : (
                   <button
@@ -763,7 +802,7 @@ export function MyProfile({
                     className="min-h-[44px] bg-rose-700 hover:bg-rose-800 text-white text-xs sm:text-sm font-bold px-4 py-2.5 rounded-xl shadow-sm transition flex items-center gap-2 whitespace-nowrap shrink-0"
                   >
                     <Camera className="w-4 h-4" />
-                    {identityStatus === 'pending' ? 'Upload New Selfie' : 'Request Verification'}
+                    {identityStatus === 'pending' ? 'Upload New Selfie' : 'Verify with Selfie'}
                   </button>
                 )}
               </div>
@@ -856,104 +895,122 @@ export function MyProfile({
                   </div>
                 )}
 
-                <form onSubmit={handleSavePassword} className="space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1">
-                        New Password (Min 8 chars)
-                      </label>
-                      <div className="relative">
-                        <input
-                          required
-                          minLength={8}
-                          maxLength={128}
-                          type={showNewPassword ? 'text' : 'password'}
-                          autoComplete="new-password"
-                          placeholder="At least 8 characters"
-                          value={newPassword}
-                          onChange={(e) => setNewPassword(e.target.value)}
-                          className="w-full min-h-[42px] border border-gray-300 rounded-xl pl-3 pr-10 py-2 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowNewPassword((prev) => !prev)}
-                          aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
-                          className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-gray-500 hover:text-gray-800 hover:bg-gray-100 transition"
-                        >
-                          {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1">
-                        Confirm New Password
-                      </label>
-                      <div className="relative">
-                        <input
-                          required
-                          minLength={8}
-                          maxLength={128}
-                          type={showConfirmNewPassword ? 'text' : 'password'}
-                          autoComplete="new-password"
-                          placeholder="Re-enter new password"
-                          value={confirmNewPassword}
-                          onChange={(e) => setConfirmNewPassword(e.target.value)}
-                          className="w-full min-h-[42px] border border-gray-300 rounded-xl pl-3 pr-10 py-2 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowConfirmNewPassword((prev) => !prev)}
-                          aria-label={showConfirmNewPassword ? 'Hide confirm password' : 'Show confirm password'}
-                          className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-gray-500 hover:text-gray-800 hover:bg-gray-100 transition"
-                        >
-                          {showConfirmNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {passwordNeedsOtp && selectedProfile.email && (
-                    <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-2">
-                      <p className="text-xs text-amber-950 font-medium">
-                        Confirm it&apos;s you by verifying a one-time code sent to <strong>{selectedProfile.email}</strong>.
-                      </p>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={sendingPwOtp}
-                          onClick={() => void handleSendPasswordOtp()}
-                          className="min-h-[38px] bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-bold px-3.5 py-2 rounded-lg transition"
-                        >
-                          {sendingPwOtp ? 'Sending Code...' : passwordOtpSent ? 'Resend Email Code' : 'Send Email Code'}
-                        </button>
-                        {passwordOtpSent && (
-                          <input
-                            required
-                            type="text"
-                            inputMode="numeric"
-                            placeholder="Enter email code"
-                            value={passwordOtpCode}
-                            onChange={(e) =>
-                              setPasswordOtpCode(e.target.value.replace(/[^0-9a-zA-Z]/g, '').slice(0, 12))
-                            }
-                            className="flex-1 min-w-[140px] min-h-[38px] border border-amber-300 bg-white rounded-lg px-3 py-1.5 text-sm font-mono tracking-wider"
-                          />
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="flex justify-end">
+                {!selectedProfile.email || !isProfileEmailVerified(selectedProfile) ? (
+                  <div className="bg-gray-50 border border-gray-200 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-xs text-gray-600 leading-relaxed max-w-md">
+                      {selectedProfile.email
+                        ? `Verify your email (${selectedProfile.email}) first to set up a login password.`
+                        : 'Add and verify an email address if you want to log in with an email & password on other devices.'}
+                    </p>
                     <button
-                      type="submit"
-                      disabled={savingPassword}
-                      className="min-h-[40px] bg-gray-900 hover:bg-black disabled:opacity-60 text-white text-xs font-bold px-4 py-2 rounded-xl transition flex items-center gap-1.5"
+                      type="button"
+                      onClick={() => setVerifyModalOpen(true)}
+                      className="min-h-[38px] bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition inline-flex items-center gap-1.5 shrink-0"
                     >
-                      <Lock className="w-3.5 h-3.5" />
-                      {savingPassword ? 'Saving Password...' : 'Save Login Password'}
+                      <MailCheck className="w-3.5 h-3.5" />
+                      {selectedProfile.email ? 'Verify Email' : 'Add & Verify Email'}
                     </button>
                   </div>
-                </form>
+                ) : (
+                  <form onSubmit={handleSavePassword} className="space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-700 mb-1">
+                          New Password (Min 8 chars)
+                        </label>
+                        <div className="relative">
+                          <input
+                            required
+                            minLength={8}
+                            maxLength={128}
+                            type={showNewPassword ? 'text' : 'password'}
+                            autoComplete="new-password"
+                            placeholder="At least 8 characters"
+                            value={newPassword}
+                            onChange={(e) => setNewPassword(e.target.value)}
+                            className="w-full min-h-[42px] border border-gray-300 rounded-xl pl-3 pr-10 py-2 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowNewPassword((prev) => !prev)}
+                            aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                            className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-gray-500 hover:text-gray-800 hover:bg-gray-100 transition"
+                          >
+                            {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-700 mb-1">
+                          Confirm New Password
+                        </label>
+                        <div className="relative">
+                          <input
+                            required
+                            minLength={8}
+                            maxLength={128}
+                            type={showConfirmNewPassword ? 'text' : 'password'}
+                            autoComplete="new-password"
+                            placeholder="Re-enter new password"
+                            value={confirmNewPassword}
+                            onChange={(e) => setConfirmNewPassword(e.target.value)}
+                            className="w-full min-h-[42px] border border-gray-300 rounded-xl pl-3 pr-10 py-2 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowConfirmNewPassword((prev) => !prev)}
+                            aria-label={showConfirmNewPassword ? 'Hide confirm password' : 'Show confirm password'}
+                            className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-gray-500 hover:text-gray-800 hover:bg-gray-100 transition"
+                          >
+                            {showConfirmNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {passwordNeedsOtp && selectedProfile.email && (
+                      <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-2">
+                        <p className="text-xs text-amber-950 font-medium">
+                          Confirm it&apos;s you by verifying a one-time code sent to <strong>{selectedProfile.email}</strong>.
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={sendingPwOtp}
+                            onClick={() => void handleSendPasswordOtp()}
+                            className="min-h-[38px] bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-bold px-3.5 py-2 rounded-lg transition"
+                          >
+                            {sendingPwOtp ? 'Sending Code...' : passwordOtpSent ? 'Resend Email Code' : 'Send Email Code'}
+                          </button>
+                          {passwordOtpSent && (
+                            <input
+                              required
+                              type="text"
+                              inputMode="numeric"
+                              placeholder="Enter email code"
+                              value={passwordOtpCode}
+                              onChange={(e) =>
+                                setPasswordOtpCode(e.target.value.replace(/[^0-9a-zA-Z]/g, '').slice(0, 12))
+                              }
+                              className="flex-1 min-w-[140px] min-h-[38px] border border-amber-300 bg-white rounded-lg px-3 py-1.5 text-sm font-mono tracking-wider"
+                            />
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={savingPassword}
+                        className="min-h-[40px] bg-gray-900 hover:bg-black disabled:opacity-60 text-white text-xs font-bold px-4 py-2 rounded-xl transition flex items-center gap-1.5"
+                      >
+                        <Lock className="w-3.5 h-3.5" />
+                        {savingPassword ? 'Saving Password...' : 'Save Login Password'}
+                      </button>
+                    </div>
+                  </form>
+                )}
               </div>
 
               <div className="bg-rose-50/60 p-4 rounded-2xl border border-rose-100 flex flex-wrap items-center justify-between gap-3">
@@ -986,7 +1043,7 @@ export function MyProfile({
                           </span>
                         </>
                       ) : (
-                        'Not set — verify your email to connect with other members'
+                        'No email added — verify with Email or Selfie above to connect with other members'
                       )}
                     </p>
                     {!isProfileEmailVerified(selectedProfile) && (
@@ -995,7 +1052,8 @@ export function MyProfile({
                         onClick={() => setVerifyModalOpen(true)}
                         className="mt-2 min-h-[44px] inline-flex items-center gap-1.5 bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold px-3.5 py-2 rounded-lg transition"
                       >
-                        <MailCheck className="w-3.5 h-3.5" /> Verify Email Now
+                        <MailCheck className="w-3.5 h-3.5" />
+                        {selectedProfile.email ? 'Verify Email Now' : 'Add & Verify Email'}
                       </button>
                     )}
                   </div>

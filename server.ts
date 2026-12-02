@@ -1371,20 +1371,6 @@ async function startServer() {
 
       const tokenMatchesEmail = Boolean(verifiedUser && email && verifiedUser.email === email)
 
-      if (!existing) {
-        if (!email) {
-          res.status(400).json({ ok: false, error: 'A valid email address is required to register' })
-          return
-        }
-        if (!tokenMatchesEmail) {
-          res.status(403).json({
-            ok: false,
-            error: 'Please verify your email address with Supabase Auth before publishing your profile.',
-          })
-          return
-        }
-      }
-
       // Enforce one profile per user across auth_user_id, email, and WhatsApp number
       const normalizedWa = normalizePhoneDigits(whatsapp)
       let duplicateProfile: { id: string } | null = null
@@ -1439,19 +1425,19 @@ async function startServer() {
         return
       }
 
-      const emailChanged =
-        Boolean(existing) &&
-        Boolean(email) &&
-        (existing?.email || '').trim().toLowerCase() !== email
+      const prevEmail = (existing?.email || '').trim().toLowerCase()
+      const emailChanged = Boolean(existing) && prevEmail !== email
 
       const resolvedEmailVerified = tokenMatchesEmail
         ? true
-        : emailChanged
+        : emailChanged || !email
         ? false
         : Boolean(existing?.email_verified)
 
       const resolvedAuthUserId = tokenMatchesEmail
         ? verifiedUser!.id
+        : emailChanged || !email
+        ? null
         : existing?.auth_user_id || null
 
       const resolvedIsVerified = existing ? Boolean(existing.is_verified) : false
@@ -3398,21 +3384,48 @@ async function startServer() {
     }
 
     try {
-      const senderCheck = await adminSupabase
+      let senderCheck = await adminSupabase
         .from('profiles')
-        .select('id, is_banned, email_verified')
+        .select('id, is_banned, email_verified, is_verified, verification_status')
         .eq('id', senderId)
         .maybeSingle()
 
-      if (!senderCheck.error && senderCheck.data) {
+      if (
+        senderCheck.error &&
+        /is_verified|verification_status|pgrst204|column/i.test(senderCheck.error.message || '')
+      ) {
+        senderCheck = (await adminSupabase
+          .from('profiles')
+          .select('id, is_banned, email_verified')
+          .eq('id', senderId)
+          .maybeSingle()) as unknown as typeof senderCheck
+      }
+
+      if (!senderCheck.error) {
+        if (!senderCheck.data) {
+          res.status(403).json({
+            ok: false,
+            error: 'Sender profile not found. Please publish and verify your profile first.',
+          })
+          return
+        }
         if (senderCheck.data.is_banned) {
           res.status(403).json({ ok: false, error: 'Your profile is restricted from sending messages' })
           return
         }
-        if (senderCheck.data.email_verified === false) {
+        const senderRow = senderCheck.data as {
+          email_verified?: boolean | null
+          is_verified?: boolean | null
+          verification_status?: string | null
+        }
+        const isEmailVerified = senderRow.email_verified === true
+        const isSelfieVerified =
+          senderRow.is_verified === true || senderRow.verification_status === 'verified'
+        if (!isEmailVerified && !isSelfieVerified) {
           res.status(403).json({
             ok: false,
-            error: 'Please verify your email address before connecting with other users.',
+            error:
+              'Please verify your profile with Email or Selfie before sending messages or connecting with other users.',
           })
           return
         }

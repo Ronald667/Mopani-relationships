@@ -4,6 +4,8 @@ import { calculateCompatibility, MatchResult } from '@/utils/matchingAlgorithm'
 import { BackButton } from '@/components/BackButton'
 import { ProfileAvatar } from '@/components/ProfileAvatar'
 import { EmailVerificationModal } from '@/components/EmailVerificationModal'
+import { SelfieVerificationModal } from '@/components/SelfieVerificationModal'
+import { VerificationChoiceModal } from '@/components/VerificationChoiceModal'
 import { ReportModal } from '@/components/ReportModal'
 import { useLocationDistances } from '@/hooks/useLocationDistances'
 import { formatDistanceKm, formatTravelDuration } from '@/lib/googleMaps'
@@ -15,15 +17,17 @@ import {
   getActiveProfileId,
   isProfileEmailVerified,
   isProfileIdentityVerified,
+  isProfileVerifiedForConnect,
   normalizePhone,
 } from '@/utils/profileStorage'
 import {
+  AlertCircle,
   Sparkles,
   Heart,
   MapPin,
+  MailCheck,
   MessageCircle,
   ShieldCheck,
-  BadgeCheck,
   Sliders,
   Check,
   Lock,
@@ -54,7 +58,10 @@ export function Matches({
 
   const [matches, setMatches] = useState<MatchResult[]>([])
   const [loading, setLoading] = useState(true)
+  const [choiceModalOpen, setChoiceModalOpen] = useState(false)
   const [verifyModalOpen, setVerifyModalOpen] = useState(false)
+  const [selfieModalOpen, setSelfieModalOpen] = useState(false)
+  const [verificationNotice, setVerificationNotice] = useState('')
   const [reportModalOpen, setReportModalOpen] = useState(false)
   const [reportingProfile, setReportingProfile] = useState<{ id: string; name: string } | null>(
     null
@@ -129,9 +136,9 @@ export function Matches({
       onGoRegister()
       return
     }
-    if (!isProfileEmailVerified(current)) {
+    if (!isProfileVerifiedForConnect(current)) {
       setPendingConnection(action)
-      setVerifyModalOpen(true)
+      setChoiceModalOpen(true)
       return
     }
     if (action.type === 'chat') {
@@ -211,6 +218,22 @@ export function Matches({
         </div>
       </div>
 
+      {verificationNotice && (
+        <div className="mb-6 bg-emerald-50 border border-emerald-200 text-emerald-900 px-4 py-3 rounded-2xl text-xs sm:text-sm font-semibold flex items-center justify-between gap-3">
+          <span className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>{verificationNotice}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setVerificationNotice('')}
+            className="text-xs font-bold text-emerald-800 hover:underline shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {loading ? (
         <div className="text-center py-16 text-gray-500">Calculating compatibility scores...</div>
       ) : matches.length === 0 ? (
@@ -253,9 +276,13 @@ export function Matches({
                     <div className="absolute top-3 left-3 bg-gradient-to-r from-emerald-600 to-teal-700 backdrop-blur-md text-white text-xs px-3 py-1 rounded-full font-bold flex items-center gap-1.5 shadow-md border border-emerald-400/40">
                       <ShieldCheck className="w-4 h-4 text-amber-300" /> Trust Verified
                     </div>
+                  ) : isProfileEmailVerified(p) ? (
+                    <div className="absolute top-3 left-3 bg-sky-700/90 backdrop-blur-md text-white text-xs px-2.5 py-1 rounded-full font-bold flex items-center gap-1 shadow-sm border border-sky-400/40">
+                      <MailCheck className="w-3.5 h-3.5 text-sky-200" /> Email Verified
+                    </div>
                   ) : (
-                    <div className="absolute top-3 left-3 bg-black/50 backdrop-blur-md text-white text-xs px-2.5 py-1 rounded-full font-medium flex items-center gap-1">
-                      <ShieldCheck className="w-3.5 h-3.5 text-rose-400" /> 18+ Member
+                    <div className="absolute top-3 left-3 bg-amber-950/85 backdrop-blur-md text-amber-200 text-xs px-2.5 py-1 rounded-full font-bold flex items-center gap-1 shadow-sm border border-amber-400/50">
+                      <AlertCircle className="w-3.5 h-3.5 text-amber-400" /> Not Verified
                     </div>
                   )}
 
@@ -349,6 +376,24 @@ export function Matches({
         />
       )}
 
+      <VerificationChoiceModal
+        isOpen={choiceModalOpen}
+        profile={activeProfile}
+        actionLabel="message or contact matches"
+        onClose={() => {
+          setChoiceModalOpen(false)
+          setPendingConnection(null)
+        }}
+        onChooseEmail={() => {
+          setChoiceModalOpen(false)
+          setVerifyModalOpen(true)
+        }}
+        onChooseSelfie={() => {
+          setChoiceModalOpen(false)
+          setSelfieModalOpen(true)
+        }}
+      />
+
       <EmailVerificationModal
         isOpen={verifyModalOpen}
         profile={activeProfile}
@@ -366,6 +411,24 @@ export function Matches({
           } else if (action?.type === 'whatsapp') {
             openWhatsApp(action.whatsapp, action.name)
           }
+          void fetchAndCalculateMatches()
+        }}
+      />
+
+      <SelfieVerificationModal
+        isOpen={selfieModalOpen}
+        profile={activeProfile}
+        onClose={() => {
+          setSelfieModalOpen(false)
+          setPendingConnection(null)
+        }}
+        onSubmitted={(updatedProfile) => {
+          setActiveProfile(updatedProfile)
+          setSelfieModalOpen(false)
+          setPendingConnection(null)
+          setVerificationNotice(
+            'Selfie submitted for admin review! Connecting unlocks once approved, or verify with Email for instant access.'
+          )
           void fetchAndCalculateMatches()
         }}
       />

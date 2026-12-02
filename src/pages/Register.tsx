@@ -3,6 +3,8 @@ import { ImageCropperModal } from '@/components/ImageCropperModal'
 import { BackButton } from '@/components/BackButton'
 import { SupabaseDiagnosticAlert } from '@/components/SupabaseDiagnosticAlert'
 import { RestoreProfileModal } from '@/components/RestoreProfileModal'
+import { EmailVerificationModal } from '@/components/EmailVerificationModal'
+import { SelfieVerificationModal } from '@/components/SelfieVerificationModal'
 import {
   getLatestVerifiedEmailSession,
   getVerifiedAuthToken,
@@ -21,6 +23,9 @@ import {
   addMyProfile,
   generateProfileId,
   getMyProfiles,
+  getProfileVerificationStatus,
+  isProfileEmailVerified,
+  isProfileIdentityVerified,
   saveProfileToSupabase,
 } from '@/utils/profileStorage'
 import {
@@ -28,9 +33,11 @@ import {
   ArrowLeft,
   Camera,
   CheckCircle2,
+  Clock,
   Database,
   MailCheck,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
   UserPlus,
   KeyRound,
@@ -43,6 +50,8 @@ import { MOPANI_VILLAGES } from '@/data/mopaniLocations'
 const VILLAGES = MOPANI_VILLAGES
 
 const PENDING_DRAFT_KEY = 'mopani_pending_registration_draft'
+
+type VerificationChoice = 'later' | 'selfie' | 'email'
 
 const initialFormState = {
   full_name: '',
@@ -60,6 +69,7 @@ const initialFormState = {
   email_notifications: true,
   photo_url: '',
   consent_popia: false,
+  verificationChoice: 'later' as VerificationChoice,
 }
 
 type RegistrationFormState = typeof initialFormState
@@ -122,6 +132,8 @@ export function Register({
   const [syncNotice, setSyncNotice] = useState('')
   const [showDiagnostics, setShowDiagnostics] = useState(false)
   const [restoreModalOpen, setRestoreModalOpen] = useState(false)
+  const [completeEmailModalOpen, setCompleteEmailModalOpen] = useState(false)
+  const [completeSelfieModalOpen, setCompleteSelfieModalOpen] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
 
@@ -227,6 +239,86 @@ export function Register({
     []
   )
 
+  const publishUnverifiedProfile = useCallback(
+    async (
+      sourceForm: RegistrationFormState,
+      sourceBlob: Blob | null,
+      openSelfieAfter: boolean
+    ) => {
+      setSubmitting(true)
+      setErrorMsg('')
+      setSyncNotice('')
+      try {
+        const profileId = generateProfileId()
+
+        const uploadResult = sourceBlob
+          ? await uploadProfilePhotoBlob(sourceBlob, profileId)
+          : await uploadDataUrlToSupabase(sourceForm.photo_url, 'profiles', `${profileId}.jpg`)
+
+        const resolvedPhotoUrl = uploadResult.url || sourceForm.photo_url
+        const cleanEmail = sourceForm.email.trim().toLowerCase()
+
+        const payload: Profile = {
+          id: profileId,
+          full_name: sourceForm.full_name.trim(),
+          age: sourceForm.age,
+          gender: sourceForm.gender,
+          municipality: sourceForm.municipality,
+          village: sourceForm.village,
+          language: sourceForm.language,
+          intention: sourceForm.intention,
+          bio: sourceForm.bio.trim(),
+          whatsapp: sourceForm.whatsapp.trim(),
+          email: cleanEmail,
+          email_verified: false,
+          auth_user_id: null,
+          email_notifications: Boolean(cleanEmail && sourceForm.email_notifications),
+          photo_url: resolvedPhotoUrl,
+          is_verified: false,
+          verification_status: 'unverified',
+          consent_popia: sourceForm.consent_popia,
+          is_approved: true,
+          is_banned: false,
+          created_at: new Date().toISOString(),
+        }
+
+        const { profile: savedProfile, syncedToSupabase, error: dbError } =
+          await saveProfileToSupabase(payload)
+
+        if (!syncedToSupabase) {
+          setErrorMsg(dbError || 'Could not publish your profile right now. Please try again.')
+          return
+        }
+
+        if (!uploadResult.storedInSupabase && uploadResult.error) {
+          setSyncNotice(`Profile published, with photo storage notice: ${uploadResult.error}`)
+        }
+
+        clearPendingDraft()
+        const finalProfile: Profile = {
+          ...savedProfile,
+          email: cleanEmail,
+          email_verified: false,
+          is_verified: false,
+          verification_status: 'unverified',
+        }
+        const updatedList = addMyProfile(finalProfile)
+        setExistingProfile(updatedList[0] || finalProfile)
+        setStep('complete')
+        if (openSelfieAfter) {
+          setCompleteSelfieModalOpen(true)
+        }
+      } catch (err: unknown) {
+        setErrorMsg(
+          'Submission error: ' + (err instanceof Error ? err.message : 'Unable to save profile')
+        )
+      } finally {
+        setSubmitting(false)
+      }
+    },
+    []
+  )
+
   useEffect(() => {
     if (!authLinkStatus) return
     if (authLinkStatus.error) {
@@ -266,6 +358,7 @@ export function Register({
           ...prev,
           email: authLinkStatus.email || prev.email,
           full_name: googleName || prev.full_name,
+          verificationChoice: 'email',
         }))
         setInfoMsg(
           `Google email ${authLinkStatus.email} confirmed! Complete your profile details below to publish.`
@@ -284,18 +377,25 @@ export function Register({
     if (form.age < 18) return 'You must be 18+ to register.'
     if (!form.consent_popia) return 'POPIA consent is required.'
     if (!form.photo_url) return 'Please upload and crop a profile photo.'
+
     const cleanEmail = form.email.trim().toLowerCase()
-    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      return 'Please enter a valid email address for Supabase verification.'
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return 'Please enter a valid email address or leave email blank.'
     }
-    if (!form.password || form.password.length < 8) {
-      return 'Please create a login password of at least 8 characters.'
-    }
-    if (form.password.length > 128) {
-      return 'Password must be 128 characters or fewer.'
-    }
-    if (form.password !== form.confirmPassword) {
-      return 'Passwords do not match.'
+
+    if (form.verificationChoice === 'email') {
+      if (!cleanEmail) {
+        return 'Please enter your email address to verify with Email, or choose Selfie / Verify Later.'
+      }
+      if (!form.password || form.password.length < 8) {
+        return 'Please create a login password of at least 8 characters.'
+      }
+      if (form.password.length > 128) {
+        return 'Password must be 128 characters or fewer.'
+      }
+      if (form.password !== form.confirmPassword) {
+        return 'Passwords do not match.'
+      }
     }
     return null
   }
@@ -312,9 +412,20 @@ export function Register({
     }
 
     const cleanEmail = form.email.trim().toLowerCase()
+
+    // If user chose to publish unverified or verify via selfie right after publish
+    if (form.verificationChoice === 'later' || form.verificationChoice === 'selfie') {
+      await publishUnverifiedProfile(
+        { ...form, email: cleanEmail },
+        photoBlob,
+        form.verificationChoice === 'selfie'
+      )
+      return
+    }
+
     savePendingDraft({ ...form, email: cleanEmail })
 
-    // If this email was already verified in the current session via confirmation link
+    // If this email was already verified in the current session via confirmation link or Google
     const existingToken = getVerifiedAuthToken(cleanEmail)
     const latestSession = getLatestVerifiedEmailSession()
     if (existingToken && latestSession?.email === cleanEmail) {
@@ -398,17 +509,83 @@ export function Register({
   }
 
   if (step === 'complete') {
+    const publishedProfile = existingProfile
+    const emailDone = isProfileEmailVerified(publishedProfile)
+    const identityDone = isProfileIdentityVerified(publishedProfile)
+    const selfieStatus = getProfileVerificationStatus(publishedProfile)
+    const isReadyToConnect = emailDone || identityDone
+
     return (
       <div className="max-w-xl mx-auto px-4 py-16 text-center">
         <BackButton onClick={onBack} label="Back to Discover" />
         <div className="bg-white rounded-3xl p-8 md:p-12 shadow-xl border border-rose-100 space-y-6">
-          <div className="w-16 h-16 bg-emerald-100 text-emerald-700 rounded-full flex items-center justify-center mx-auto">
-            <CheckCircle2 className="w-10 h-10" />
+          <div
+            className={`w-16 h-16 rounded-full flex items-center justify-center mx-auto ${
+              isReadyToConnect
+                ? 'bg-emerald-100 text-emerald-700'
+                : selfieStatus === 'pending'
+                ? 'bg-amber-100 text-amber-700'
+                : 'bg-amber-100 text-amber-700'
+            }`}
+          >
+            {isReadyToConnect ? (
+              <CheckCircle2 className="w-10 h-10" />
+            ) : selfieStatus === 'pending' ? (
+              <Clock className="w-9 h-9" />
+            ) : (
+              <ShieldAlert className="w-9 h-9" />
+            )}
           </div>
-          <h2 className="text-2xl font-black text-gray-900">Email Verified &amp; Profile Live</h2>
+
+          <h2 className="text-2xl font-black text-gray-900">
+            {emailDone
+              ? 'Email Verified & Profile Live'
+              : selfieStatus === 'pending'
+              ? 'Profile Live · Selfie Submitted'
+              : 'Profile Live (Not Verified Yet)'}
+          </h2>
+
           <p className="text-sm text-gray-600 leading-relaxed">
-            Your email ({form.email.trim().toLowerCase()}) has been verified through Supabase Auth and your profile is active. You can request selfie verification from My Profile anytime, and connect privately with other Mopani Singles members.
+            {emailDone ? (
+              <>
+                Your email ({publishedProfile?.email || form.email.trim().toLowerCase()}) has been verified and your profile is active. You can now connect privately with other Mopani Singles members, or request a selfie Trust Badge anytime.
+              </>
+            ) : selfieStatus === 'pending' ? (
+              <>
+                Your profile is live on Discover (currently marked <strong className="text-gray-900">Not Verified</strong> until an admin approves your selfie). Connecting with members will unlock once approved, or you can verify with Email right now for instant access.
+              </>
+            ) : (
+              <>
+                Your profile is live on Discover and marked <strong className="text-gray-900">Not Verified</strong>. To protect the community, connecting and messaging other members stays locked until you verify using either your <strong className="text-gray-900">Selfie</strong> or <strong className="text-gray-900">Email</strong>.
+              </>
+            )}
           </p>
+
+          {!isReadyToConnect && publishedProfile && (
+            <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-4 space-y-3">
+              <p className="text-xs font-bold text-amber-950">
+                Choose how you want to verify to unlock Private Chat &amp; WhatsApp:
+              </p>
+              <div className="flex flex-wrap gap-2.5 justify-center">
+                <button
+                  type="button"
+                  onClick={() => setCompleteSelfieModalOpen(true)}
+                  className="min-h-[42px] bg-gray-900 hover:bg-black text-white font-bold px-4 py-2 rounded-xl text-xs transition inline-flex items-center gap-1.5"
+                >
+                  <Camera className="w-4 h-4 text-amber-300" />
+                  {selfieStatus === 'pending' ? 'Update Selfie' : 'Verify with Selfie (No Email)'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCompleteEmailModalOpen(true)}
+                  className="min-h-[42px] bg-rose-700 hover:bg-rose-800 text-white font-bold px-4 py-2 rounded-xl text-xs transition inline-flex items-center gap-1.5"
+                >
+                  <MailCheck className="w-4 h-4" /> Verify with Email (Instant)
+                </button>
+              </div>
+            </div>
+          )}
+
           {syncNotice && (
             <div className="space-y-4 text-left">
               <div className="bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-2xl p-3">
@@ -417,7 +594,8 @@ export function Register({
               <SupabaseDiagnosticAlert mode="panel" />
             </div>
           )}
-          <div className="pt-4 flex flex-wrap gap-3 justify-center">
+
+          <div className="pt-2 flex flex-wrap gap-3 justify-center">
             <button
               onClick={onGoMyProfile}
               className="min-h-[44px] bg-rose-700 hover:bg-rose-800 text-white font-semibold px-6 py-3 rounded-2xl shadow-md transition text-sm"
@@ -432,6 +610,26 @@ export function Register({
             </button>
           </div>
         </div>
+
+        <EmailVerificationModal
+          isOpen={completeEmailModalOpen}
+          profile={publishedProfile}
+          onClose={() => setCompleteEmailModalOpen(false)}
+          onVerified={(updated) => {
+            setExistingProfile(updated)
+            setCompleteEmailModalOpen(false)
+          }}
+        />
+
+        <SelfieVerificationModal
+          isOpen={completeSelfieModalOpen}
+          profile={publishedProfile}
+          onClose={() => setCompleteSelfieModalOpen(false)}
+          onSubmitted={(updated) => {
+            setExistingProfile(updated)
+            setCompleteSelfieModalOpen(false)
+          }}
+        />
       </div>
     )
   }
@@ -486,7 +684,7 @@ export function Register({
           </h1>
           <p className="text-xs sm:text-sm text-gray-500 mt-1">
             {step === 'details'
-              ? 'Complete your profile and verify your email address before connecting with others.'
+              ? 'Create your profile with or without an email address. Choose to verify with Selfie, Email, or verify later.'
               : 'Enter the verification code sent to your email to publish your profile.'}
           </p>
 
@@ -540,7 +738,7 @@ export function Register({
                   : 'border-transparent text-emerald-700'
               }`}
             >
-              01. Profile &amp; Contact Details
+              01. Profile Details
             </span>
             <span
               className={`pb-2 border-b-2 transition ${
@@ -549,7 +747,7 @@ export function Register({
                   : 'border-transparent text-gray-400'
               }`}
             >
-              02. Verify Email
+              02. Verification ({form.verificationChoice === 'email' ? 'Email' : form.verificationChoice === 'selfie' ? 'Selfie' : 'Optional'})
             </span>
           </div>
 
@@ -828,88 +1026,159 @@ export function Register({
               <p className="text-[11px] text-gray-500 mt-1">Your WhatsApp number is kept private and secure. It is only opened when someone connects with you.</p>
             </div>
 
+            <div className="bg-gray-50 border border-gray-200 rounded-2xl p-4 space-y-3">
+              <div>
+                <p className="text-xs font-bold text-gray-900">
+                  Choose Verification Method
+                </p>
+                <p className="text-[11px] text-gray-500 mt-0.5">
+                  Unverified profiles appear on Discover marked <strong>Not Verified</strong>. To connect or chat with others, verify using either <strong>Selfie</strong> or <strong>Email</strong>.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setForm((prev) => ({ ...prev, verificationChoice: 'later' }))}
+                  className={`text-left rounded-xl p-3 border transition ${
+                    form.verificationChoice === 'later'
+                      ? 'bg-white border-rose-600 ring-2 ring-rose-500/20 shadow-xs'
+                      : 'bg-white/70 border-gray-200 hover:border-gray-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-gray-900">
+                    <ShieldAlert className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span>Verify Later</span>
+                  </div>
+                  <p className="text-[11px] text-gray-500 mt-1 leading-snug">
+                    No email needed. Marked Not Verified until verified.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setForm((prev) => ({ ...prev, verificationChoice: 'selfie' }))}
+                  className={`text-left rounded-xl p-3 border transition ${
+                    form.verificationChoice === 'selfie'
+                      ? 'bg-white border-rose-600 ring-2 ring-rose-500/20 shadow-xs'
+                      : 'bg-white/70 border-gray-200 hover:border-gray-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-gray-900">
+                    <Camera className="w-3.5 h-3.5 text-rose-700 shrink-0" />
+                    <span>Verify with Selfie</span>
+                  </div>
+                  <p className="text-[11px] text-gray-500 mt-1 leading-snug">
+                    No email needed. Upload selfie for Trust Badge review.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setForm((prev) => ({ ...prev, verificationChoice: 'email' }))}
+                  className={`text-left rounded-xl p-3 border transition ${
+                    form.verificationChoice === 'email'
+                      ? 'bg-white border-rose-600 ring-2 ring-rose-500/20 shadow-xs'
+                      : 'bg-white/70 border-gray-200 hover:border-gray-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-gray-900">
+                    <MailCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span>Verify with Email</span>
+                  </div>
+                  <p className="text-[11px] text-gray-500 mt-1 leading-snug">
+                    Instant code &amp; password setup to connect right away.
+                  </p>
+                </button>
+              </div>
+            </div>
+
             <div>
               <label className="block text-xs font-bold text-gray-700 mb-1">
-                Email Address (Required for Supabase Auth Verification &amp; Message Alerts) *
+                Email Address{' '}
+                {form.verificationChoice === 'email'
+                  ? '(Required for Email Verification) *'
+                  : '(Optional — not needed if verifying later or with Selfie)'}
               </label>
               <input
-                required
+                required={form.verificationChoice === 'email'}
                 type="email"
-                placeholder="e.g. you@example.com"
+                placeholder="e.g. you@example.com (optional)"
                 value={form.email}
                 onChange={(e) => setForm({ ...form, email: e.target.value })}
                 className="w-full min-h-[44px] border border-gray-300 rounded-xl p-3 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
               />
-              <p className="text-[11px] text-gray-500 mt-1">
-                We will send a Supabase Auth verification code to confirm your contact details before publishing.
-              </p>
-              <label className="mt-2 flex items-center gap-2 text-xs text-gray-600 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={form.email_notifications}
-                  onChange={(e) => setForm({ ...form, email_notifications: e.target.checked })}
-                  className="w-4 h-4 text-rose-600 rounded accent-rose-600"
-                />
-                <span>Send me an email alert whenever I receive a new private chat message</span>
-              </label>
+              {form.email.trim() && (
+                <label className="mt-2 flex items-center gap-2 text-xs text-gray-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.email_notifications}
+                    onChange={(e) => setForm({ ...form, email_notifications: e.target.checked })}
+                    className="w-4 h-4 text-rose-600 rounded accent-rose-600"
+                  />
+                  <span>Send me an email alert whenever I receive a new private chat message</span>
+                </label>
+              )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">
-                  Create Login Password (Min 8 chars) *
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    required
-                    minLength={8}
-                    maxLength={128}
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    placeholder="At least 8 characters"
-                    value={form.password}
-                    onChange={(e) => setForm({ ...form, password: e.target.value })}
-                    className="w-full min-h-[44px] border border-gray-300 rounded-xl pl-9 pr-11 py-2.5 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-gray-500 hover:text-gray-800 hover:bg-gray-100 transition"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
+            {form.verificationChoice === 'email' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">
+                    Create Login Password (Min 8 chars) *
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      required
+                      minLength={8}
+                      maxLength={128}
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      placeholder="At least 8 characters"
+                      value={form.password}
+                      onChange={(e) => setForm({ ...form, password: e.target.value })}
+                      className="w-full min-h-[44px] border border-gray-300 rounded-xl pl-9 pr-11 py-2.5 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-gray-500 hover:text-gray-800 hover:bg-gray-100 transition"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">
+                    Confirm Password *
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      required
+                      minLength={8}
+                      maxLength={128}
+                      type={showConfirmPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      placeholder="Re-enter password"
+                      value={form.confirmPassword}
+                      onChange={(e) => setForm({ ...form, confirmPassword: e.target.value })}
+                      className="w-full min-h-[44px] border border-gray-300 rounded-xl pl-9 pr-11 py-2.5 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPassword((prev) => !prev)}
+                      aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-gray-500 hover:text-gray-800 hover:bg-gray-100 transition"
+                    >
+                      {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
               </div>
-              <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">
-                  Confirm Password *
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    required
-                    minLength={8}
-                    maxLength={128}
-                    type={showConfirmPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    placeholder="Re-enter password"
-                    value={form.confirmPassword}
-                    onChange={(e) => setForm({ ...form, confirmPassword: e.target.value })}
-                    className="w-full min-h-[44px] border border-gray-300 rounded-xl pl-9 pr-11 py-2.5 text-sm focus:ring-2 focus:ring-rose-500 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowConfirmPassword((prev) => !prev)}
-                    aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-gray-500 hover:text-gray-800 hover:bg-gray-100 transition"
-                  >
-                    {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-            </div>
+            )}
 
             <div className="bg-rose-50/70 p-4 rounded-2xl border border-rose-200 flex items-start gap-3">
               <input
@@ -934,8 +1203,12 @@ export function Register({
               {sendingOtp
                 ? 'Sending Verification Email...'
                 : submitting
-                ? 'Publishing Verified Profile...'
-                : 'Continue & Verify Email'}
+                ? 'Publishing Profile...'
+                : form.verificationChoice === 'email'
+                ? 'Continue & Verify Email'
+                : form.verificationChoice === 'selfie'
+                ? 'Create Profile & Upload Selfie'
+                : 'Publish Profile (Not Verified Yet)'}
             </button>
           </form>
         )}

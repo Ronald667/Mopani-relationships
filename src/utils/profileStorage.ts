@@ -508,6 +508,10 @@ export function isProfileIdentityVerified(profile: Profile | null | undefined): 
   )
 }
 
+export function isProfileVerifiedForConnect(profile: Profile | null | undefined): boolean {
+  return isProfileEmailVerified(profile) || isProfileIdentityVerified(profile)
+}
+
 export function getProfileVerificationStatus(
   profile: Profile | null | undefined
 ): 'verified' | 'pending' | 'rejected' | 'unverified' {

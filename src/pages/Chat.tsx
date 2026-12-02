@@ -15,6 +15,7 @@ import {
 import { BackButton } from '@/components/BackButton'
 import { ProfileAvatar } from '@/components/ProfileAvatar'
 import { EmailVerificationModal } from '@/components/EmailVerificationModal'
+import { SelfieVerificationModal } from '@/components/SelfieVerificationModal'
 import {
   Profile,
   PrivateMessage,
@@ -29,8 +30,9 @@ import {
   getLocalThreadMessages,
   getMyProfiles,
   getPrivatePairKey,
-  isProfileEmailVerified,
+  getProfileVerificationStatus,
   isProfileIdentityVerified,
+  isProfileVerifiedForConnect,
   markThreadAsSeen,
   normalizePhone,
   updateProfileModerationStatus,
@@ -61,6 +63,8 @@ import {
   AlertTriangle,
   ShieldCheck,
   Ban,
+  Camera,
+  Clock,
   RefreshCw,
   Eye,
   EyeOff,
@@ -125,6 +129,7 @@ export function Chat({
   const [showSharedFiles, setShowSharedFiles] = useState(false)
   const [loadingThreads, setLoadingThreads] = useState(true)
   const [verifyModalOpen, setVerifyModalOpen] = useState(false)
+  const [selfieModalOpen, setSelfieModalOpen] = useState(false)
   const [adminEmail, setAdminEmail] = useState('phasharonny@gmail.com')
   const [adminToken, setAdminTokenState] = useState(() => getStoredAdminToken())
   const [inboxReports, setInboxReports] = useState<InboxReportRecord[]>([])
@@ -638,6 +643,11 @@ export function Chat({
     e.preventDefault()
     if ((!inputText.trim() && !selectedFile) || !activeChatId || !senderProfileId || sending) return
 
+    if (!adminToken && activeSenderProfile && !isProfileVerifiedForConnect(activeSenderProfile)) {
+      setChatError('Please verify your profile with Email or Selfie before sending messages.')
+      return
+    }
+
     setChatError('')
     setSending(true)
 
@@ -675,44 +685,40 @@ export function Chat({
         messageContent = encodeFileMessageContent(attachment)
       }
 
-      setInputText('')
-      setSelectedFile(null)
-
       const optimisticId = generateProfileId()
       const nowIso = new Date().toISOString()
-      const newMsg: PrivateMessage = {
-        id: optimisticId,
-        sender_id: senderProfileId,
-        receiver_id: activeChatId,
-        content: messageContent,
-        created_at: nowIso,
+      let persisted: PrivateMessage | null = null
+      let serverUnavailable = false
+
+      try {
+        const res = await fetch('/api/messages/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: optimisticId,
+            sender_id: senderProfileId,
+            receiver_id: activeChatId,
+            content: messageContent,
+          }),
+        })
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean
+          message?: PrivateMessage
+          error?: string
+        }
+        if (res.ok && json.ok && json.message) {
+          persisted = json.message
+        } else if (res.status === 503 || res.status === 404) {
+          serverUnavailable = true
+        } else {
+          setChatError(json.error || 'Unable to send message right now.')
+          return
+        }
+      } catch {
+        serverUnavailable = true
       }
 
-      setMessages((prev) => [...prev, newMsg])
-      appendLocalThreadMessage(newMsg)
-      markThreadAsSeen(senderProfileId, activeChatId)
-      broadcastRef.current?.postMessage(newMsg)
-
-      const preview = getMessagePreviewText(messageContent)
-      const timeLabel = formatMessageTime(nowIso)
-
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.profileId === activeChatId
-            ? {
-                ...c,
-                lastMessage: preview,
-                lastTime: timeLabel,
-                lastTimestamp: new Date(nowIso).getTime(),
-                unreadCount: 0,
-              }
-            : c
-        )
-      )
-
-      let persisted: PrivateMessage | null = null
-
-      if (hasDirectClientSupabase()) {
+      if (!persisted && serverUnavailable && hasDirectClientSupabase()) {
         const { data, error } = await supabase
           .from('messages')
           .insert([
@@ -731,35 +737,45 @@ export function Chat({
         }
       }
 
-      if (!persisted) {
-        try {
-          const res = await fetch('/api/messages/send', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
+      const finalMsg: PrivateMessage | null =
+        persisted ||
+        (serverUnavailable
+          ? {
               id: optimisticId,
               sender_id: senderProfileId,
               receiver_id: activeChatId,
               content: messageContent,
-            }),
-          })
-          const json = (await res.json().catch(() => ({}))) as {
-            ok?: boolean
-            message?: PrivateMessage
-            error?: string
-          }
-          if (res.ok && json.ok && json.message) {
-            persisted = json.message
-          } else if (res.status === 403 && json.error) {
-            setChatError(json.error)
-          }
-        } catch {
-          // local message remains stored
-        }
-      }
+              created_at: nowIso,
+            }
+          : null)
+
+      if (!finalMsg) return
+
+      setInputText('')
+      setSelectedFile(null)
+      setMessages((prev) => [...prev, finalMsg])
+      appendLocalThreadMessage(finalMsg)
+      markThreadAsSeen(senderProfileId, activeChatId)
+      broadcastRef.current?.postMessage(finalMsg)
+
+      const preview = getMessagePreviewText(messageContent)
+      const timeLabel = formatMessageTime(finalMsg.created_at)
+
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.profileId === activeChatId
+            ? {
+                ...c,
+                lastMessage: preview,
+                lastTime: timeLabel,
+                lastTimestamp: new Date(finalMsg.created_at).getTime(),
+                unreadCount: 0,
+              }
+            : c
+        )
+      )
 
       if (persisted) {
-        appendLocalThreadMessage(persisted)
         void fetch('/api/chat/notify', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -770,8 +786,6 @@ export function Chat({
             content: messageContent,
           }),
         }).catch(() => {})
-      } else {
-        console.warn('Supabase message insert notice: persisted locally only')
       }
     } finally {
       setSending(false)
@@ -801,25 +815,44 @@ export function Chat({
     )
   }
 
-  if (activeSenderProfile && !isProfileEmailVerified(activeSenderProfile) && !adminToken) {
+  if (activeSenderProfile && !isProfileVerifiedForConnect(activeSenderProfile) && !adminToken) {
+    const selfieStatus = getProfileVerificationStatus(activeSenderProfile)
     return (
       <div className="max-w-xl mx-auto px-4 py-16">
         <BackButton onClick={onBack} label="Back to Discover" />
         <div className="bg-white rounded-3xl p-8 sm:p-12 shadow-xl border border-rose-100 text-center space-y-5">
           <div className="w-16 h-16 bg-amber-100 text-amber-700 rounded-full flex items-center justify-center mx-auto">
-            <MailCheck className="w-8 h-8" />
+            <ShieldCheck className="w-8 h-8" />
           </div>
-          <h2 className="text-2xl font-black text-gray-900">Verify Your Email to Chat</h2>
+          <h2 className="text-2xl font-black text-gray-900">Verify Your Profile to Chat</h2>
           <p className="text-sm text-gray-600 leading-relaxed">
-            Before connecting with other members as <strong>{activeSenderProfile.full_name}</strong>, please verify your email address through Supabase Auth so everyone in Mopani Singles-v2 has authentic contact details.
+            Your profile for <strong>{activeSenderProfile.full_name}</strong> is currently marked <strong>Not Verified</strong>. Choose to verify with Email (instant) or Selfie (admin review) before messaging or contacting other members.
           </p>
+
+          {selfieStatus === 'pending' && (
+            <div className="bg-amber-50 border border-amber-200 text-amber-900 px-4 py-3 rounded-2xl text-xs font-medium flex items-start gap-2 text-left">
+              <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                Your selfie is pending admin approval. Messaging unlocks automatically once approved, or you can verify with Email right now to chat immediately.
+              </span>
+            </div>
+          )}
+
           <div className="flex flex-wrap justify-center gap-3 pt-2">
             <button
               type="button"
               onClick={() => setVerifyModalOpen(true)}
               className="min-h-[44px] bg-rose-700 hover:bg-rose-800 text-white font-bold px-6 py-3 rounded-2xl shadow-md transition inline-flex items-center gap-2 text-sm"
             >
-              <MailCheck className="w-4 h-4" /> Verify Email Now
+              <MailCheck className="w-4 h-4" /> Verify with Email
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelfieModalOpen(true)}
+              className="min-h-[44px] bg-gray-900 hover:bg-black text-white font-bold px-6 py-3 rounded-2xl shadow-md transition inline-flex items-center gap-2 text-sm"
+            >
+              <Camera className="w-4 h-4 text-amber-300" />
+              {selfieStatus === 'pending' ? 'Update Verification Selfie' : 'Verify with Selfie'}
             </button>
           </div>
         </div>
@@ -833,6 +866,17 @@ export function Chat({
             setSenderProfileId(updated.id)
             setVerifyModalOpen(false)
             void buildConversations(updated.id, initialChatId)
+          }}
+        />
+
+        <SelfieVerificationModal
+          isOpen={selfieModalOpen}
+          profile={activeSenderProfile}
+          onClose={() => setSelfieModalOpen(false)}
+          onSubmitted={(updated) => {
+            setMyProfiles(getMyProfiles())
+            setSenderProfileId(updated.id)
+            setSelfieModalOpen(false)
           }}
         />
       </div>

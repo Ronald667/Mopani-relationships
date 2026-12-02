@@ -6,6 +6,7 @@ import { Logo } from '@/components/Logo'
 import { DistanceMapPanel } from '@/components/DistanceMapPanel'
 import { EmailVerificationModal } from '@/components/EmailVerificationModal'
 import { SelfieVerificationModal } from '@/components/SelfieVerificationModal'
+import { VerificationChoiceModal } from '@/components/VerificationChoiceModal'
 import { BoostModal } from '@/components/BoostModal'
 import { LocalEventsSection } from '@/components/LocalEventsSection'
 import { useLocationDistances } from '@/hooks/useLocationDistances'
@@ -21,20 +22,22 @@ import {
   isProfileBoosted,
   isProfileEmailVerified,
   isProfileIdentityVerified,
+  isProfileVerifiedForConnect,
   normalizePhone,
   sortProfilesBoostFirst,
 } from '@/utils/profileStorage'
 import {
+  AlertCircle,
   MapPin,
   MessageCircle,
   ShieldCheck,
-  BadgeCheck,
   Camera,
   Heart,
   Sparkles,
   Filter,
   Search,
   Lock,
+  MailCheck,
   RefreshCw,
   Compass,
   Route as RouteIcon,
@@ -110,8 +113,10 @@ export function Discover({
   const [reportingProfile, setReportingProfile] = useState<{ id: string; name: string } | null>(null)
   const [verifyModalOpen, setVerifyModalOpen] = useState(false)
   const [selfieModalOpen, setSelfieModalOpen] = useState(false)
+  const [choiceModalOpen, setChoiceModalOpen] = useState(false)
   const [boostModalOpen, setBoostModalOpen] = useState(false)
   const [boostNotice, setBoostNotice] = useState('')
+  const [verificationNotice, setVerificationNotice] = useState('')
   const [pendingConnection, setPendingConnection] = useState<
     | { type: 'chat'; profileId: string }
     | { type: 'whatsapp'; whatsapp: string; name: string }
@@ -244,9 +249,9 @@ export function Discover({
       onGoRegister()
       return
     }
-    if (!isProfileEmailVerified(current)) {
+    if (!isProfileVerifiedForConnect(current)) {
       setPendingConnection(action)
-      setVerifyModalOpen(true)
+      setChoiceModalOpen(true)
       return
     }
     if (action.type === 'chat') {
@@ -310,6 +315,22 @@ export function Discover({
           </div>
         </div>
       </div>
+
+      {verificationNotice && (
+        <div className="mb-6 bg-emerald-50 border border-emerald-200 text-emerald-900 px-4 py-3 rounded-2xl text-xs sm:text-sm font-semibold flex items-center justify-between gap-3">
+          <span className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>{verificationNotice}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setVerificationNotice('')}
+            className="text-xs font-bold text-emerald-800 hover:underline shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {boostNotice && (
         <div className="mb-6 bg-amber-50 border border-amber-300 text-amber-950 px-4 py-3 rounded-2xl text-xs sm:text-sm font-semibold flex items-center justify-between gap-3">
@@ -544,9 +565,13 @@ export function Discover({
                       <span className="bg-gradient-to-r from-emerald-600 to-teal-700 backdrop-blur-md text-white text-xs px-3 py-1 rounded-full font-bold flex items-center gap-1.5 shadow-md border border-emerald-400/40">
                         <ShieldCheck className="w-4 h-4 text-amber-300" /> Trust Verified
                       </span>
+                    ) : isProfileEmailVerified(p) ? (
+                      <span className="bg-sky-700/90 backdrop-blur-md text-white text-xs px-2.5 py-1 rounded-full font-bold flex items-center gap-1 shadow-sm border border-sky-400/40">
+                        <MailCheck className="w-3.5 h-3.5 text-sky-200" /> Email Verified
+                      </span>
                     ) : (
-                      <span className="bg-black/50 backdrop-blur-md text-white text-xs px-2.5 py-1 rounded-full font-medium flex items-center gap-1">
-                        <ShieldCheck className="w-3.5 h-3.5 text-rose-400" /> 18+ Member
+                      <span className="bg-amber-950/85 backdrop-blur-md text-amber-200 text-xs px-2.5 py-1 rounded-full font-bold flex items-center gap-1 shadow-sm border border-amber-400/50">
+                        <AlertCircle className="w-3.5 h-3.5 text-amber-400" /> Not Verified
                       </span>
                     )}
                   </div>
@@ -624,10 +649,12 @@ export function Discover({
                                 (activeProfile || p).boosted_until
                               )})`
                             : isProfileIdentityVerified(activeProfile || p)
-                            ? 'Your Profile · Verified'
+                            ? 'Your Profile · Trust Verified'
+                            : isProfileEmailVerified(activeProfile || p)
+                            ? 'Your Profile · Email Verified'
                             : getProfileVerificationStatus(activeProfile || p) === 'pending'
-                            ? 'Your Profile · Verification Pending'
-                            : 'Your Active Profile'}
+                            ? 'Your Profile · Not Verified (Selfie Pending)'
+                            : 'Your Profile · Not Verified'}
                         </div>
                         <button
                           type="button"
@@ -640,20 +667,34 @@ export function Discover({
                           <Zap className="w-3.5 h-3.5 text-amber-300" />
                           {isProfileBoosted(activeProfile || p) ? 'Extend 24h Boost' : 'Boost Profile (24h)'}
                         </button>
-                        {!isProfileIdentityVerified(activeProfile || p) && (
+                        {!isProfileVerifiedForConnect(activeProfile || p) ? (
                           <button
                             type="button"
                             onClick={() => {
                               setActiveProfile(getActiveProfile() || p)
-                              setSelfieModalOpen(true)
+                              setChoiceModalOpen(true)
                             }}
                             className="w-full min-h-[40px] bg-amber-500 hover:bg-amber-600 text-gray-900 font-bold py-2 px-3 rounded-xl text-xs transition flex items-center justify-center gap-1.5"
                           >
-                            <Camera className="w-3.5 h-3.5" />
-                            {getProfileVerificationStatus(activeProfile || p) === 'pending'
-                              ? 'Update Verification Selfie'
-                              : 'Request Verification'}
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            Verify to Connect (Email or Selfie)
                           </button>
+                        ) : (
+                          !isProfileIdentityVerified(activeProfile || p) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveProfile(getActiveProfile() || p)
+                                setSelfieModalOpen(true)
+                              }}
+                              className="w-full min-h-[40px] bg-amber-500 hover:bg-amber-600 text-gray-900 font-bold py-2 px-3 rounded-xl text-xs transition flex items-center justify-center gap-1.5"
+                            >
+                              <Camera className="w-3.5 h-3.5" />
+                              {getProfileVerificationStatus(activeProfile || p) === 'pending'
+                                ? 'Update Verification Selfie'
+                                : 'Get Trust Badge (Selfie)'}
+                            </button>
+                          )
                         )}
                       </div>
                     )}
@@ -708,6 +749,24 @@ export function Discover({
         />
       )}
 
+      <VerificationChoiceModal
+        isOpen={choiceModalOpen}
+        profile={activeProfile}
+        actionLabel="message or contact members"
+        onClose={() => {
+          setChoiceModalOpen(false)
+          setPendingConnection(null)
+        }}
+        onChooseEmail={() => {
+          setChoiceModalOpen(false)
+          setVerifyModalOpen(true)
+        }}
+        onChooseSelfie={() => {
+          setChoiceModalOpen(false)
+          setSelfieModalOpen(true)
+        }}
+      />
+
       <EmailVerificationModal
         isOpen={verifyModalOpen}
         profile={activeProfile}
@@ -732,10 +791,17 @@ export function Discover({
       <SelfieVerificationModal
         isOpen={selfieModalOpen}
         profile={activeProfile}
-        onClose={() => setSelfieModalOpen(false)}
+        onClose={() => {
+          setSelfieModalOpen(false)
+          setPendingConnection(null)
+        }}
         onSubmitted={(updatedProfile) => {
           setActiveProfile(updatedProfile)
           setSelfieModalOpen(false)
+          setPendingConnection(null)
+          setVerificationNotice(
+            'Selfie submitted for admin review! Connecting unlocks once approved, or you can verify with Email anytime for instant access.'
+          )
           void fetchProfiles()
         }}
       />
