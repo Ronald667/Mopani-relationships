@@ -107,12 +107,60 @@ async function uploadProfilePhotoViaServer(
   }
 }
 
+export interface ChatUploadContext {
+  senderId?: string
+  receiverId?: string
+  adminToken?: string
+}
+
+async function uploadChatFileViaServer(
+  file: Blob,
+  originalName: string,
+  chatContext: ChatUploadContext
+): Promise<UploadedFileResult> {
+  const dataUrl = await blobToDataUrl(file)
+  const res = await fetch('/api/chat/upload', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sender_id: chatContext.senderId,
+      receiver_id: chatContext.receiverId,
+      file_name: originalName,
+      mime_type: file.type || 'application/octet-stream',
+      data_url: dataUrl,
+      ...(chatContext.adminToken ? { admin_token: chatContext.adminToken } : {}),
+    }),
+  })
+  const json = (await res.json().catch(() => ({}))) as {
+    ok?: boolean
+    url?: string
+    path?: string
+    fileName?: string
+    fileType?: string
+    fileSize?: number
+    error?: string
+  }
+  if (!res.ok || !json.ok || !json.url) {
+    throw new Error(json.error || `Server attachment upload failed (HTTP ${res.status})`)
+  }
+  return {
+    url: json.url,
+    path: json.path || '',
+    fileName: json.fileName || originalName,
+    fileType: json.fileType || file.type || 'application/octet-stream',
+    fileSize: typeof json.fileSize === 'number' ? json.fileSize : file.size,
+    storedInSupabase: true,
+  }
+}
+
 async function uploadBlobToBucket(
   bucketName: string,
   storagePath: string,
   file: File | Blob,
   originalName: string,
-  upsert = false
+  upsert = false,
+  chatContext?: ChatUploadContext
 ): Promise<UploadedFileResult> {
   const contentType = file.type || 'application/octet-stream'
   const profileIdFromPath = storagePath.split('/')[0] || 'profile'
@@ -142,6 +190,25 @@ async function uploadBlobToBucket(
           serverErr instanceof Error
             ? serverErr.message
             : 'Could not upload profile photo to Supabase Storage',
+      }
+    }
+  }
+
+  if (!hasDirectClientSupabase() && bucketName === SUPABASE_STORAGE_BUCKET && chatContext?.senderId && chatContext?.receiverId) {
+    try {
+      return await uploadChatFileViaServer(file, originalName, chatContext)
+    } catch (serverErr: unknown) {
+      return {
+        url: '',
+        path: '',
+        fileName: originalName,
+        fileType: contentType,
+        fileSize: file.size,
+        storedInSupabase: false,
+        error:
+          serverErr instanceof Error
+            ? serverErr.message
+            : 'Could not upload file to Supabase Storage',
       }
     }
   }
@@ -199,10 +266,27 @@ async function uploadBlobToBucket(
       } catch {
         // fall back to local data URL below
       }
+    } else if (bucketName === SUPABASE_STORAGE_BUCKET && chatContext?.senderId && chatContext?.receiverId) {
+      try {
+        return await uploadChatFileViaServer(file, originalName, chatContext)
+      } catch (serverErr: unknown) {
+        return {
+          url: '',
+          path: '',
+          fileName: originalName,
+          fileType: contentType,
+          fileSize: file.size,
+          storedInSupabase: false,
+          error:
+            serverErr instanceof Error
+              ? serverErr.message
+              : err?.message || 'Could not upload file to Supabase Storage',
+        }
+      }
     }
 
     let fallbackUrl = ''
-    if (file.size <= 2 * 1024 * 1024) {
+    if (bucketName === SUPABASE_PROFILES_BUCKET && file.size <= 2 * 1024 * 1024) {
       try {
         fallbackUrl = await blobToDataUrl(file)
       } catch {
@@ -236,7 +320,8 @@ export async function uploadFileToSupabase(
   file: File | Blob,
   folder: 'profiles' | 'chat' | 'shared',
   customFileName?: string,
-  subPath?: string
+  subPath?: string,
+  chatContext?: ChatUploadContext
 ): Promise<UploadedFileResult> {
   const originalName =
     customFileName ||
@@ -257,7 +342,14 @@ export async function uploadFileToSupabase(
 
   const prefix = subPath ? `${folder}/${subPath}` : folder
   const storagePath = `${prefix}/${Date.now()}-${randomSuffix()}-${safeName}`
-  return uploadBlobToBucket(SUPABASE_STORAGE_BUCKET, storagePath, fileToUpload, originalName, false)
+  return uploadBlobToBucket(
+    SUPABASE_STORAGE_BUCKET,
+    storagePath,
+    fileToUpload,
+    originalName,
+    false,
+    chatContext
+  )
 }
 
 export async function uploadDataUrlToSupabase(
@@ -315,6 +407,16 @@ export function encodeFileMessageContent(attachment: ChatFileAttachment): string
   return `${FILE_MESSAGE_PREFIX}${JSON.stringify(attachment)}`
 }
 
+export function isSafeAttachmentUrl(url: string): boolean {
+  const trimmed = (url || '').trim()
+  if (!trimmed) return false
+  if (/^https?:\/\//i.test(trimmed)) return true
+  if (/^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return true
+  }
+  return false
+}
+
 export function parseMessageContent(content: string): {
   isFile: boolean
   text: string
@@ -326,7 +428,7 @@ export function parseMessageContent(content: string): {
 
   try {
     const parsed = JSON.parse(content.slice(FILE_MESSAGE_PREFIX.length)) as ChatFileAttachment
-    if (parsed && parsed.url) {
+    if (parsed && parsed.url && isSafeAttachmentUrl(parsed.url)) {
       return {
         isFile: true,
         text: parsed.caption || '',

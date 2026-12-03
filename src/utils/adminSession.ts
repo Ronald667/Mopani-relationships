@@ -1,4 +1,10 @@
-import { hasDirectClientSupabase, hydrateSupabaseFromServerConfig, supabase } from '@/lib/supabase'
+import {
+  getLatestVerifiedEmailSession,
+  getVerifiedAuthToken,
+  hasDirectClientSupabase,
+  hydrateSupabaseFromServerConfig,
+  supabase,
+} from '@/lib/supabase'
 
 export const ADMIN_TOKEN_STORAGE_KEY = 'mopani_admin_session_token'
 
@@ -74,13 +80,31 @@ export async function exchangeSupabaseSessionForAdminToken(
 
   try {
     await hydrateSupabaseFromServerConfig()
-    if (!hasDirectClientSupabase()) {
-      return { ok: false }
+    let accessToken = ''
+    let userEmail = ''
+
+    if (hasDirectClientSupabase()) {
+      const { data } = await supabase.auth.getSession()
+      const session = data?.session
+      userEmail = session?.user?.email?.trim().toLowerCase() || ''
+      accessToken = session?.access_token || ''
     }
-    const { data } = await supabase.auth.getSession()
-    const session = data?.session
-    const userEmail = session?.user?.email?.trim().toLowerCase() || ''
-    if (!session?.access_token || !userEmail) {
+
+    if (!accessToken || !userEmail) {
+      const latest = getLatestVerifiedEmailSession()
+      if (latest?.accessToken && latest?.email) {
+        accessToken = latest.accessToken
+        userEmail = latest.email.trim().toLowerCase()
+      } else if (expectedAdminEmail) {
+        const memToken = getVerifiedAuthToken(expectedAdminEmail)
+        if (memToken) {
+          accessToken = memToken
+          userEmail = expectedAdminEmail.trim().toLowerCase()
+        }
+      }
+    }
+
+    if (!accessToken || !userEmail) {
       return { ok: false }
     }
     if (expectedAdminEmail && userEmail !== expectedAdminEmail.trim().toLowerCase()) {
@@ -92,7 +116,7 @@ export async function exchangeSupabaseSessionForAdminToken(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         email: userEmail,
-        supabaseAccessToken: session.access_token,
+        supabaseAccessToken: accessToken,
       }),
     })
     const json = (await res.json().catch(() => ({}))) as {

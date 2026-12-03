@@ -51,6 +51,12 @@ const LOCAL_PROFILES_KEY = 'mopani_local_profiles'
 const PRIVATE_MESSAGES_KEY = 'mopani_private_messages'
 const CHAT_LAST_SEEN_KEY = 'mopani_chat_last_seen'
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export function isValidUuid(value: unknown): value is string {
+  return typeof value === 'string' && UUID_RE.test(value.trim())
+}
+
 export function generateProfileId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID()
@@ -111,7 +117,10 @@ export async function saveProfileToSupabase(
   existingProfileId?: string
   error?: string
 }> {
-  const payload = toSupabaseProfilePayload(profile)
+  const safeProfile: Profile = isValidUuid(profile.id)
+    ? { ...profile, id: profile.id.trim() }
+    : { ...profile, id: generateProfileId() }
+  const payload = toSupabaseProfilePayload(safeProfile)
   await hydrateSupabaseFromServerConfig()
 
   let authToken = (options?.authToken || getVerifiedAuthToken(payload.email) || '').trim()
@@ -132,7 +141,7 @@ export async function saveProfileToSupabase(
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
     if (authToken) {
-      headers.Authorization = `Bearer ${authToken}`
+      headers['X-Auth-Token'] = authToken
     }
 
     const res = await fetch('/api/profiles/save', {
@@ -346,20 +355,108 @@ export async function fetchProfileById(id: string): Promise<Profile | null> {
   return getLocalProfiles().find((p) => p.id === id) || null
 }
 
+function migrateProfileIdReferences(oldId: string, newId: string): void {
+  if (!oldId || !newId || oldId === newId) return
+  try {
+    if (localStorage.getItem(ACTIVE_PROFILE_ID_KEY) === oldId) {
+      localStorage.setItem(ACTIVE_PROFILE_ID_KEY, newId)
+    }
+
+    const localProfiles = safeParseJson<Profile[]>(localStorage.getItem(LOCAL_PROFILES_KEY), [])
+    if (localProfiles.some((p) => p.id === oldId)) {
+      const updatedLocal = localProfiles.map((p) => (p.id === oldId ? { ...p, id: newId } : p))
+      localStorage.setItem(LOCAL_PROFILES_KEY, JSON.stringify(updatedLocal))
+    }
+
+    const msgMap = safeParseJson<Record<string, PrivateMessage[]>>(
+      localStorage.getItem(PRIVATE_MESSAGES_KEY),
+      {}
+    )
+    let msgChanged = false
+    const nextMsgMap: Record<string, PrivateMessage[]> = {}
+    for (const [key, list] of Object.entries(msgMap)) {
+      const parts = key.split('::')
+      if (parts.length === 2 && (parts[0] === oldId || parts[1] === oldId)) {
+        const nextA = parts[0] === oldId ? newId : parts[0]
+        const nextB = parts[1] === oldId ? newId : parts[1]
+        const nextKey = getPrivatePairKey(nextA, nextB)
+        const updatedList = list.map((m) => ({
+          ...m,
+          sender_id: m.sender_id === oldId ? newId : m.sender_id,
+          receiver_id: m.receiver_id === oldId ? newId : m.receiver_id,
+        }))
+        nextMsgMap[nextKey] = [...(nextMsgMap[nextKey] || []), ...updatedList]
+        msgChanged = true
+      } else {
+        nextMsgMap[key] = list
+      }
+    }
+    if (msgChanged) {
+      localStorage.setItem(PRIVATE_MESSAGES_KEY, JSON.stringify(nextMsgMap))
+    }
+
+    const seenMap = safeParseJson<Record<string, number>>(localStorage.getItem(CHAT_LAST_SEEN_KEY), {})
+    let seenChanged = false
+    const nextSeenMap: Record<string, number> = {}
+    for (const [key, ts] of Object.entries(seenMap)) {
+      if (key.includes(oldId)) {
+        const replaced = key
+          .split('::')
+          .map((part) => (part === oldId ? newId : part))
+          .join('::')
+        nextSeenMap[replaced] = ts
+        seenChanged = true
+      } else {
+        nextSeenMap[key] = ts
+      }
+    }
+    if (seenChanged) {
+      localStorage.setItem(CHAT_LAST_SEEN_KEY, JSON.stringify(nextSeenMap))
+    }
+  } catch {
+    // ignore storage errors during migration
+  }
+}
+
+function normalizeMyProfilesList(rawList: Profile[]): { list: Profile[]; changed: boolean } {
+  let changed = false
+  const list = rawList.map((p) => {
+    if (isValidUuid(p.id)) {
+      const trimmed = p.id.trim()
+      if (trimmed !== p.id) {
+        changed = true
+        return { ...p, id: trimmed }
+      }
+      return p
+    }
+    const newId = generateProfileId()
+    if (p.id) {
+      migrateProfileIdReferences(p.id, newId)
+    }
+    changed = true
+    return { ...p, id: newId }
+  })
+  return { list, changed }
+}
+
 export function getMyProfiles(): Profile[] {
   const stored = safeParseJson<Profile[]>(localStorage.getItem(MY_PROFILES_KEY), [])
   if (stored.length > 0) {
-    return stored
+    const { list, changed } = normalizeMyProfilesList(stored)
+    if (changed) {
+      saveMyProfiles(list)
+    }
+    return list
   }
 
   const legacy = safeParseJson<Profile | null>(localStorage.getItem(LEGACY_MY_PROFILE_KEY), null)
-  if (legacy && legacy.id) {
-    const migrated = [legacy]
-    localStorage.setItem(MY_PROFILES_KEY, JSON.stringify(migrated))
-    if (!localStorage.getItem(ACTIVE_PROFILE_ID_KEY)) {
-      localStorage.setItem(ACTIVE_PROFILE_ID_KEY, legacy.id)
+  if (legacy && legacy.full_name) {
+    const { list } = normalizeMyProfilesList([legacy])
+    localStorage.setItem(MY_PROFILES_KEY, JSON.stringify(list))
+    if (!localStorage.getItem(ACTIVE_PROFILE_ID_KEY) && list[0]?.id) {
+      localStorage.setItem(ACTIVE_PROFILE_ID_KEY, list[0].id)
     }
-    return migrated
+    return list
   }
 
   return []
@@ -447,7 +544,9 @@ export function clearActiveSessionProfiles(): void {
 }
 
 export function getLocalProfiles(): Profile[] {
-  return safeParseJson<Profile[]>(localStorage.getItem(LOCAL_PROFILES_KEY), [])
+  return safeParseJson<Profile[]>(localStorage.getItem(LOCAL_PROFILES_KEY), []).filter((p) =>
+    isValidUuid(p.id)
+  )
 }
 
 export function upsertLocalProfile(profile: Profile): void {
@@ -749,7 +848,7 @@ function buildOptionalProfileAuthHeaders(email?: string): Record<string, string>
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   const token = (getVerifiedAuthToken(email) || '').trim()
   if (token) {
-    headers.Authorization = `Bearer ${token}`
+    headers['X-Auth-Token'] = token
   }
   return headers
 }
@@ -1239,7 +1338,7 @@ export async function restoreProfileByAuthToken(accessToken: string): Promise<{
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${cleanToken}`,
+        'X-Auth-Token': cleanToken,
       },
     })
     const json = (await res.json().catch(() => ({}))) as {

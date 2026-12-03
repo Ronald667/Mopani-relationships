@@ -163,12 +163,12 @@ export function Admin({
       const [res, eventsRes] = await Promise.all([
         fetch('/api/admin/profiles', {
           headers: {
-            Authorization: `Bearer ${token}`,
+            'X-Admin-Token': token,
           },
         }),
         fetch('/api/admin/events', {
           headers: {
-            Authorization: `Bearer ${token}`,
+            'X-Admin-Token': token,
           },
         }).catch(() => null),
       ])
@@ -387,7 +387,7 @@ export function Admin({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
+          'X-Admin-Token': adminToken,
         },
         body: JSON.stringify({ newPassword: trimmed }),
       })
@@ -418,7 +418,7 @@ export function Admin({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
+          'X-Admin-Token': adminToken,
         },
         body: JSON.stringify({ profileId, decision, note }),
       })
@@ -469,7 +469,7 @@ export function Admin({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
+          'X-Admin-Token': adminToken,
         },
         body: JSON.stringify({ profileId: id, action: 'approve_listing' }),
       })
@@ -498,7 +498,7 @@ export function Admin({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
+          'X-Admin-Token': adminToken,
         },
         body: JSON.stringify({ profileId: id, action: 'ban' }),
       })
@@ -527,7 +527,7 @@ export function Admin({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
+          'X-Admin-Token': adminToken,
         },
         body: JSON.stringify(eventForm),
       })
@@ -569,7 +569,7 @@ export function Admin({
       const res = await fetch(`/api/admin/events/${encodeURIComponent(eventId)}`, {
         method: 'DELETE',
         headers: {
-          Authorization: `Bearer ${adminToken}`,
+          'X-Admin-Token': adminToken,
         },
       })
       const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string }

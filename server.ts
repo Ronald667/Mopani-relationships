@@ -86,7 +86,7 @@ const GOOGLE_MAPS_API_KEY = (
   ''
 ).trim()
 const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const BOOST_DURATION_HOURS = 24
 const BOOST_POINTS_COST = 50
@@ -192,7 +192,10 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'phasharonny@gmail.com').trim().toLowerCase()
 const ADMIN_PASSCODE = (process.env.ADMIN_PASSCODE || '').trim()
 const ADMIN_SESSION_SECRET =
-  (process.env.ADMIN_SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex')
+  (process.env.ADMIN_SESSION_SECRET || '').trim() ||
+  (SUPABASE_SECRET_KEY
+    ? crypto.createHmac('sha256', SUPABASE_SECRET_KEY).update('mopani_admin_session_v1').digest('hex')
+    : crypto.randomBytes(32).toString('hex'))
 let claimedAdminHashMemory: string | null = null
 
 function hashAdminPasscode(passcode: string): string {
@@ -297,10 +300,31 @@ function verifyAdminBearerToken(token: string): string | null {
   }
 }
 
-function extractBearerToken(req: Request): string {
+function extractAdminToken(req: Request): string {
+  const custom = (req.get('x-admin-token') || '').trim()
+  if (custom) return custom
+  const bodyToken =
+    req.body &&
+    typeof req.body === 'object' &&
+    typeof (req.body as { admin_token?: unknown }).admin_token === 'string'
+      ? (req.body as { admin_token: string }).admin_token.trim()
+      : ''
+  if (bodyToken) return bodyToken
   const header = req.get('authorization') || ''
   if (!header.toLowerCase().startsWith('bearer ')) return ''
   return header.slice(7).trim()
+}
+
+function extractUserAuthToken(req: Request): string {
+  const custom = (req.get('x-auth-token') || '').trim()
+  if (custom) return custom
+  const header = req.get('authorization') || ''
+  if (!header.toLowerCase().startsWith('bearer ')) return ''
+  return header.slice(7).trim()
+}
+
+function extractBearerToken(req: Request): string {
+  return extractAdminToken(req) || extractUserAuthToken(req)
 }
 
 interface BoostFallbackEntry {
@@ -440,7 +464,7 @@ function verifySandboxCheckoutToken(
 }
 
 function requireAdminAuth(req: Request, res: Response): string | null {
-  const token = extractBearerToken(req)
+  const token = extractAdminToken(req)
   const adminEmail = verifyAdminBearerToken(token)
   if (!adminEmail) {
     res.status(401).json({ ok: false, error: 'Admin authentication required. Please sign in.' })
@@ -485,14 +509,19 @@ function isAllowedPhotoUrl(value: string): boolean {
 
 async function startServer() {
   const app = express()
-  app.use(
-    express.json({
-      limit: '5mb',
-      verify: (req, _res, buf) => {
-        ;(req as Request & { rawBody?: Buffer }).rawBody = buf
-      },
-    })
-  )
+  const jsonParser5mb = express.json({
+    limit: '5mb',
+    verify: (req, _res, buf) => {
+      ;(req as Request & { rawBody?: Buffer }).rawBody = buf
+    },
+  })
+  app.use((req, res, next) => {
+    if (req.path === '/api/chat/upload') {
+      next()
+      return
+    }
+    jsonParser5mb(req, res, next)
+  })
 
   if (adminSupabase) {
     ensureStorageBucket().catch(() => {})
@@ -690,7 +719,7 @@ async function startServer() {
         }
         const confirmed = Boolean(data.user.email_confirmed_at || data.user.confirmed_at)
         if (!confirmed) {
-          res.status(403).json({ ok: false, error: 'Email is not confirmed yet' })
+          res.status(422).json({ ok: false, error: 'Email is not confirmed yet' })
           return
         }
         res.json({
@@ -791,7 +820,7 @@ async function startServer() {
 
       const confirmed = Boolean(data.user.email_confirmed_at || data.user.confirmed_at)
       if (!confirmed) {
-        res.status(403).json({
+        res.status(422).json({
           ok: false,
           error: 'Please verify your email address first using a verification code.',
         })
@@ -820,8 +849,7 @@ async function startServer() {
       return
     }
 
-    const authHeader = req.headers.authorization || ''
-    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
+    const bearerToken = extractUserAuthToken(req)
     if (!bearerToken) {
       res.status(401).json({ ok: false, error: 'Authentication required to set a password.' })
       return
@@ -851,7 +879,7 @@ async function startServer() {
 
       const confirmed = Boolean(userData.user.email_confirmed_at || userData.user.confirmed_at)
       if (!confirmed) {
-        res.status(403).json({ ok: false, error: 'Please verify your email address first.' })
+        res.status(422).json({ ok: false, error: 'Please verify your email address first.' })
         return
       }
 
@@ -1059,7 +1087,7 @@ async function startServer() {
       return
     }
 
-    const bearerToken = extractBearerToken(req)
+    const bearerToken = extractUserAuthToken(req)
     if (!bearerToken) {
       res.status(401).json({ ok: false, error: 'Verified email authentication is required' })
       return
@@ -1122,7 +1150,7 @@ async function startServer() {
       }
 
       if (found.data.is_banned) {
-        res.status(403).json({
+        res.status(422).json({
           ok: false,
           error: 'This profile has been banned and cannot be restored.',
         })
@@ -1271,7 +1299,7 @@ async function startServer() {
     }
 
     try {
-      const bearerToken = extractBearerToken(req)
+      const bearerToken = extractUserAuthToken(req)
       let verifiedUser: { id: string; email: string } | null = null
 
       if (bearerToken) {
@@ -1365,7 +1393,7 @@ async function startServer() {
       }
 
       if (existing?.is_banned) {
-        res.status(403).json({ ok: false, error: 'This profile has been banned' })
+        res.status(422).json({ ok: false, error: 'This profile has been banned' })
         return
       }
 
@@ -1688,7 +1716,7 @@ async function startServer() {
         return
       }
       if (existing.is_banned) {
-        res.status(403).json({ ok: false, error: 'This profile cannot request verification' })
+        res.status(422).json({ ok: false, error: 'This profile cannot request verification' })
         return
       }
 
@@ -1784,7 +1812,7 @@ async function startServer() {
   app.post('/api/admin/auth/setup', async (req: Request, res: Response) => {
     const existingHash = await getStoredAdminHash()
     if (ADMIN_PASSCODE || existingHash) {
-      res.status(403).json({ ok: false, error: 'Admin password is already configured. Please sign in.' })
+      res.status(409).json({ ok: false, error: 'Admin password is already configured. Please sign in.' })
       return
     }
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
@@ -1795,7 +1823,7 @@ async function startServer() {
     const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : ''
 
     if (email !== ADMIN_EMAIL) {
-      res.status(403).json({ ok: false, error: `Only ${ADMIN_EMAIL} is authorized as admin.` })
+      res.status(401).json({ ok: false, error: `Only ${ADMIN_EMAIL} is authorized as admin.` })
       return
     }
     if (passcode.length < 8 || passcode.length > 128) {
@@ -1821,7 +1849,7 @@ async function startServer() {
       typeof body.supabaseAccessToken === 'string' ? body.supabaseAccessToken.trim() : ''
 
     if (email !== ADMIN_EMAIL) {
-      res.status(403).json({ ok: false, error: `Access Denied: Only ${ADMIN_EMAIL} can access admin.` })
+      res.status(401).json({ ok: false, error: `Access Denied: Only ${ADMIN_EMAIL} can access admin.` })
       return
     }
 
@@ -2300,7 +2328,7 @@ async function startServer() {
     profile: { email: string; auth_user_id: string | null }
   ): Promise<boolean> {
     if (!adminSupabase) return false
-    const bearer = extractBearerToken(req)
+    const bearer = extractUserAuthToken(req)
     if (!bearer) return true
     const { data, error } = await adminSupabase.auth.getUser(bearer)
     if (error || !data?.user) return false
@@ -2485,11 +2513,11 @@ async function startServer() {
         return
       }
       if (loaded.profile.is_banned) {
-        res.status(403).json({ ok: false, error: 'This profile cannot claim boost points' })
+        res.status(422).json({ ok: false, error: 'This profile cannot claim boost points' })
         return
       }
       if (!(await verifyOptionalProfileBearer(req, loaded.profile))) {
-        res.status(403).json({ ok: false, error: 'Not authorized to modify this profile' })
+        res.status(401).json({ ok: false, error: 'Not authorized to modify this profile' })
         return
       }
 
@@ -2544,11 +2572,11 @@ async function startServer() {
         return
       }
       if (loaded.profile.is_banned) {
-        res.status(403).json({ ok: false, error: 'Banned profiles cannot be boosted' })
+        res.status(422).json({ ok: false, error: 'Banned profiles cannot be boosted' })
         return
       }
       if (!(await verifyOptionalProfileBearer(req, loaded.profile))) {
-        res.status(403).json({ ok: false, error: 'Not authorized to boost this profile' })
+        res.status(401).json({ ok: false, error: 'Not authorized to boost this profile' })
         return
       }
       if (loaded.profile.boost_points < BOOST_POINTS_COST) {
@@ -2634,11 +2662,11 @@ async function startServer() {
         return
       }
       if (loaded.profile.is_banned) {
-        res.status(403).json({ ok: false, error: 'Banned profiles cannot be boosted' })
+        res.status(422).json({ ok: false, error: 'Banned profiles cannot be boosted' })
         return
       }
       if (!(await verifyOptionalProfileBearer(req, loaded.profile))) {
-        res.status(403).json({ ok: false, error: 'Not authorized to purchase boost for this profile' })
+        res.status(401).json({ ok: false, error: 'Not authorized to purchase boost for this profile' })
         return
       }
 
@@ -2802,7 +2830,7 @@ async function startServer() {
         return
       }
       if (loaded.profile.is_banned) {
-        res.status(403).json({ ok: false, error: 'Banned profiles cannot be boosted' })
+        res.status(422).json({ ok: false, error: 'Banned profiles cannot be boosted' })
         return
       }
 
@@ -3358,6 +3386,259 @@ async function startServer() {
     }
   })
 
+  const ALLOWED_CHAT_UPLOAD_MIMES = new Set([
+    'image/jpeg',
+    'image/jpg',
+    'image/png',
+    'image/webp',
+    'image/gif',
+    'application/pdf',
+    'text/plain',
+    'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'audio/mpeg',
+    'audio/mp4',
+    'audio/ogg',
+    'audio/webm',
+    'video/mp4',
+    'video/webm',
+  ])
+
+  async function verifyChatParticipants(
+    senderId: string,
+    receiverId: string,
+    isAdminCaller: boolean
+  ): Promise<{ ok: true } | { ok: false; status: number; code: string; error: string }> {
+    if (!adminSupabase) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'DB_UNAVAILABLE',
+        error: 'Server Supabase client is not configured',
+      }
+    }
+
+    let senderCheck = await adminSupabase
+      .from('profiles')
+      .select('id, is_banned, email_verified, is_verified, verification_status')
+      .eq('id', senderId)
+      .maybeSingle()
+
+    if (
+      senderCheck.error &&
+      /is_verified|verification_status|pgrst204|column/i.test(senderCheck.error.message || '')
+    ) {
+      senderCheck = (await adminSupabase
+        .from('profiles')
+        .select('id, is_banned, email_verified')
+        .eq('id', senderId)
+        .maybeSingle()) as unknown as typeof senderCheck
+    }
+
+    if (senderCheck.error) {
+      return { ok: false, status: 400, code: 'SENDER_QUERY_ERROR', error: senderCheck.error.message }
+    }
+    if (!senderCheck.data) {
+      return {
+        ok: false,
+        status: 422,
+        code: 'SENDER_NOT_FOUND',
+        error: 'Sender profile not found. Please publish and verify your profile first.',
+      }
+    }
+    if (senderCheck.data.is_banned) {
+      return {
+        ok: false,
+        status: 422,
+        code: 'SENDER_BANNED',
+        error: 'Your profile is restricted from sending messages',
+      }
+    }
+
+    const senderRow = senderCheck.data as {
+      email_verified?: boolean | null
+      is_verified?: boolean | null
+      verification_status?: string | null
+    }
+    const isEmailVerified = senderRow.email_verified === true
+    const isSelfieVerified =
+      senderRow.is_verified === true || senderRow.verification_status === 'verified'
+    if (!isAdminCaller && !isEmailVerified && !isSelfieVerified) {
+      return {
+        ok: false,
+        status: 422,
+        code: 'VERIFICATION_REQUIRED',
+        error:
+          'Please verify your profile with Email or Selfie before sending messages or connecting with other users.',
+      }
+    }
+
+    const receiverCheck = await adminSupabase
+      .from('profiles')
+      .select('id, is_banned')
+      .eq('id', receiverId)
+      .maybeSingle()
+
+    if (receiverCheck.error) {
+      return { ok: false, status: 400, code: 'RECEIVER_QUERY_ERROR', error: receiverCheck.error.message }
+    }
+    if (!receiverCheck.data) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'RECEIVER_NOT_FOUND',
+        error: 'Recipient profile was not found.',
+      }
+    }
+    if (receiverCheck.data.is_banned) {
+      return {
+        ok: false,
+        status: 422,
+        code: 'RECEIVER_BANNED',
+        error: 'This recipient is no longer available to message.',
+      }
+    }
+
+    return { ok: true }
+  }
+
+  app.post('/api/chat/upload', express.json({ limit: '24mb' }), async (req: Request, res: Response) => {
+    if (!adminSupabase) {
+      res.status(503).json({ ok: false, error: 'Server Supabase client is not configured' })
+      return
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      sender_id?: unknown
+      receiver_id?: unknown
+      file_name?: unknown
+      mime_type?: unknown
+      data_url?: unknown
+    }
+
+    const senderId = typeof body.sender_id === 'string' ? body.sender_id.trim() : ''
+    const receiverId = typeof body.receiver_id === 'string' ? body.receiver_id.trim() : ''
+    const rawFileName = typeof body.file_name === 'string' ? body.file_name.trim() : 'attachment'
+    const dataUrl = typeof body.data_url === 'string' ? body.data_url.trim() : ''
+
+    if (!UUID_RE.test(senderId)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_SENDER_ID',
+        error: 'Your active profile ID is outdated or invalid. Please refresh My Profile and try again.',
+      })
+      return
+    }
+    if (!UUID_RE.test(receiverId)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_RECEIVER_ID',
+        error: 'Selected recipient profile ID is invalid.',
+      })
+      return
+    }
+    if (senderId.toLowerCase() === receiverId.toLowerCase()) {
+      res.status(400).json({
+        ok: false,
+        code: 'SAME_PARTICIPANT_ID',
+        error: 'You cannot send a file to your own profile. Please choose another member.',
+      })
+      return
+    }
+
+    const match = dataUrl.match(/^data:([a-zA-Z0-9.+/-]+);base64,([A-Za-z0-9+/=]+)$/)
+    if (!match) {
+      res.status(400).json({ ok: false, error: 'Valid base64 file payload is required' })
+      return
+    }
+
+    const rawMime = (
+      typeof body.mime_type === 'string' && body.mime_type.trim() ? body.mime_type.trim() : match[1]
+    ).toLowerCase()
+    const normalizedMime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime
+    if (!ALLOWED_CHAT_UPLOAD_MIMES.has(normalizedMime)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Unsupported file type. Please share images, PDF, Word, text, audio, or MP4/WebM files.',
+      })
+      return
+    }
+
+    const buffer = Buffer.from(match[2], 'base64')
+    if (buffer.length === 0 || buffer.length > 15 * 1024 * 1024) {
+      res.status(400).json({ ok: false, error: 'File size must be between 1 byte and 15 MB.' })
+      return
+    }
+
+    const isAdminCaller = Boolean(verifyAdminBearerToken(extractAdminToken(req)))
+    const participantCheck = await verifyChatParticipants(senderId, receiverId, isAdminCaller)
+    if (!participantCheck.ok) {
+      res
+        .status(participantCheck.status)
+        .json({ ok: false, code: participantCheck.code, error: participantCheck.error })
+      return
+    }
+
+    const safeName = (rawFileName.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/_+/g, '_') || 'attachment').slice(0, 80)
+    const pairKey = [senderId, receiverId].sort().join('__')
+    const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+
+    try {
+      await ensureStorageBucket()
+      const candidateTargets = Array.from(
+        new Set([
+          { bucket: STORAGE_BUCKET, path: `chat/${pairKey}/${uniqueSuffix}-${safeName}` },
+          { bucket: 'profiles', path: `chat-files/${pairKey}/${uniqueSuffix}-${safeName}` },
+        ])
+      )
+
+      let uploadedBucket = ''
+      let uploadedPath = ''
+      let lastUploadErr = ''
+
+      for (const target of candidateTargets) {
+        const { data, error } = await adminSupabase.storage
+          .from(target.bucket)
+          .upload(target.path, buffer, {
+            cacheControl: '3600',
+            upsert: false,
+            contentType: normalizedMime,
+          })
+
+        if (!error && data) {
+          uploadedBucket = target.bucket
+          uploadedPath = data.path
+          break
+        }
+        lastUploadErr = error?.message || 'Storage upload failed'
+      }
+
+      if (!uploadedBucket || !uploadedPath) {
+        res.status(400).json({
+          ok: false,
+          error: lastUploadErr || 'Could not store attachment in Supabase Storage',
+        })
+        return
+      }
+
+      const { data: urlData } = adminSupabase.storage.from(uploadedBucket).getPublicUrl(uploadedPath)
+      res.json({
+        ok: true,
+        url: urlData.publicUrl,
+        path: uploadedPath,
+        fileName: rawFileName.slice(0, 120) || safeName,
+        fileType: normalizedMime,
+        fileSize: buffer.length,
+        storedInSupabase: true,
+      })
+    } catch (err: unknown) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to upload chat attachment',
+      })
+    }
+  })
+
   app.post('/api/messages/send', async (req: Request, res: Response) => {
     if (!adminSupabase) {
       res.status(503).json({ ok: false, error: 'Server Supabase client is not configured' })
@@ -3372,63 +3653,68 @@ async function startServer() {
     const id = typeof body.id === 'string' && UUID_RE.test(body.id.trim()) ? body.id.trim() : undefined
     const senderId = typeof body.sender_id === 'string' ? body.sender_id.trim() : ''
     const receiverId = typeof body.receiver_id === 'string' ? body.receiver_id.trim() : ''
-    const content = typeof body.content === 'string' ? body.content.slice(0, 10000) : ''
+    const rawContent = typeof body.content === 'string' ? body.content : ''
 
-    if (!UUID_RE.test(senderId) || !UUID_RE.test(receiverId) || senderId === receiverId) {
-      res.status(400).json({ ok: false, error: 'Valid distinct sender_id and receiver_id are required' })
+    if (!UUID_RE.test(senderId)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_SENDER_ID',
+        error: 'Your active profile ID is outdated or invalid. Please refresh My Profile and try again.',
+      })
       return
     }
-    if (!content.trim()) {
+    if (!UUID_RE.test(receiverId)) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_RECEIVER_ID',
+        error: 'Selected recipient profile ID is invalid.',
+      })
+      return
+    }
+    if (senderId.toLowerCase() === receiverId.toLowerCase()) {
+      res.status(400).json({
+        ok: false,
+        code: 'SAME_PARTICIPANT_ID',
+        error: 'You cannot send a message to your own profile. Please choose another member.',
+      })
+      return
+    }
+    if (!rawContent.trim()) {
       res.status(400).json({ ok: false, error: 'Message content cannot be empty' })
       return
     }
+    if (rawContent.length > 10000) {
+      res.status(400).json({ ok: false, error: 'Message content is too long (maximum 10,000 characters).' })
+      return
+    }
+
+    if (rawContent.startsWith('__MOPANI_FILE__:')) {
+      try {
+        const parsed = JSON.parse(rawContent.slice('__MOPANI_FILE__:'.length)) as { url?: unknown }
+        const fileUrl = typeof parsed?.url === 'string' ? parsed.url.trim() : ''
+        const isSafeUrl =
+          /^https?:\/\//i.test(fileUrl) ||
+          /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(fileUrl)
+        if (!isSafeUrl) {
+          res.status(400).json({ ok: false, error: 'Invalid or unsafe attachment URL' })
+          return
+        }
+      } catch {
+        res.status(400).json({ ok: false, error: 'Invalid file attachment payload' })
+        return
+      }
+    }
+
+    const content = rawContent
 
     try {
-      let senderCheck = await adminSupabase
-        .from('profiles')
-        .select('id, is_banned, email_verified, is_verified, verification_status')
-        .eq('id', senderId)
-        .maybeSingle()
-
-      if (
-        senderCheck.error &&
-        /is_verified|verification_status|pgrst204|column/i.test(senderCheck.error.message || '')
-      ) {
-        senderCheck = (await adminSupabase
-          .from('profiles')
-          .select('id, is_banned, email_verified')
-          .eq('id', senderId)
-          .maybeSingle()) as unknown as typeof senderCheck
-      }
-
-      if (!senderCheck.error) {
-        if (!senderCheck.data) {
-          res.status(403).json({
-            ok: false,
-            error: 'Sender profile not found. Please publish and verify your profile first.',
-          })
-          return
-        }
-        if (senderCheck.data.is_banned) {
-          res.status(403).json({ ok: false, error: 'Your profile is restricted from sending messages' })
-          return
-        }
-        const senderRow = senderCheck.data as {
-          email_verified?: boolean | null
-          is_verified?: boolean | null
-          verification_status?: string | null
-        }
-        const isEmailVerified = senderRow.email_verified === true
-        const isSelfieVerified =
-          senderRow.is_verified === true || senderRow.verification_status === 'verified'
-        if (!isEmailVerified && !isSelfieVerified) {
-          res.status(403).json({
-            ok: false,
-            error:
-              'Please verify your profile with Email or Selfie before sending messages or connecting with other users.',
-          })
-          return
-        }
+      const isAdminCaller = Boolean(verifyAdminBearerToken(extractAdminToken(req)))
+      const participantCheck = await verifyChatParticipants(senderId, receiverId, isAdminCaller)
+      if (!participantCheck.ok) {
+        res
+          .status(participantCheck.status)
+          .json({ ok: false, code: participantCheck.code, error: participantCheck.error })
+        return
       }
 
       const insertRow = id
@@ -3442,14 +3728,29 @@ async function startServer() {
         .single()
 
       if (error) {
-        res.status(400).json({ ok: false, error: error.message })
+        console.error('[messages/send] insert error:', {
+          code: error.code,
+          message: error.message,
+          details: error.details,
+          hint: error.hint,
+        })
+        const errMsg =
+          error.message ||
+          error.details ||
+          error.hint ||
+          (error.code ? `Database error (${error.code})` : 'Unable to save message in database.')
+        res.status(400).json({ ok: false, error: errMsg })
+        return
+      }
+      if (!data) {
+        res.status(500).json({ ok: false, error: 'Database did not return the saved message.' })
         return
       }
       res.json({ ok: true, message: data })
     } catch (err: unknown) {
       res.status(500).json({
         ok: false,
-        error: err instanceof Error ? err.message : 'Unable to send message',
+        error: err instanceof Error && err.message ? err.message : 'Unable to send message',
       })
     }
   })

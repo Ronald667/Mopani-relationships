@@ -17,9 +17,11 @@ import { ProfileAvatar } from '@/components/ProfileAvatar'
 import { EmailVerificationModal } from '@/components/EmailVerificationModal'
 import { SelfieVerificationModal } from '@/components/SelfieVerificationModal'
 import {
+  AUTH_CHANGED_EVENT,
   Profile,
   PrivateMessage,
   appendLocalThreadMessage,
+  deleteMyProfile,
   fetchApprovedProfiles,
   fetchProfileById,
   generateProfileId,
@@ -33,8 +35,13 @@ import {
   getProfileVerificationStatus,
   isProfileIdentityVerified,
   isProfileVerifiedForConnect,
+  isValidUuid,
   markThreadAsSeen,
   normalizePhone,
+  saveProfileToSupabase,
+  setActiveProfileId,
+  syncMyProfilesStatus,
+  updateMyProfile,
   updateProfileModerationStatus,
 } from '@/utils/profileStorage'
 import {
@@ -68,6 +75,7 @@ import {
   RefreshCw,
   Eye,
   EyeOff,
+  ArrowLeft,
 } from 'lucide-react'
 
 interface Conversation {
@@ -139,6 +147,10 @@ export function Chat({
   const [showAdminPasscode, setShowAdminPasscode] = useState(false)
   const [unlockingAdmin, setUnlockingAdmin] = useState(false)
   const [banningReportId, setBanningReportId] = useState('')
+  const [mobileView, setMobileView] = useState<'list' | 'thread'>(() =>
+    initialChatId ? 'thread' : 'list'
+  )
+  const [refreshingThread, setRefreshingThread] = useState(false)
 
   const setAdminToken = useCallback((token: string) => {
     setAdminTokenState(token)
@@ -153,10 +165,22 @@ export function Chat({
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const broadcastRef = useRef<BroadcastChannel | null>(null)
   const activeChatIdRef = useRef<string>('')
+  const conversationsRef = useRef<Conversation[]>([])
+  const lastScrollMetaRef = useRef<{ chatId: string; count: number }>({ chatId: '', count: 0 })
 
   useEffect(() => {
     activeChatIdRef.current = activeChatId
   }, [activeChatId])
+
+  useEffect(() => {
+    conversationsRef.current = conversations
+  }, [conversations])
+
+  useEffect(() => {
+    if (initialChatId) {
+      setMobileView('thread')
+    }
+  }, [initialChatId])
 
   const activeSenderProfile = myProfiles.find((p) => p.id === senderProfileId) || myProfiles[0] || null
   const isAdminInboxEligible = Boolean(
@@ -176,13 +200,16 @@ export function Chat({
 
     setLoadingThreads(true)
     try {
+      const senderLower = currentSenderId.toLowerCase()
       const approvedProfiles = await fetchApprovedProfiles()
       const localAll = getLocalProfiles()
-      const ownOthers = getMyProfiles().filter((p) => p.id !== currentSenderId)
+      const ownOthers = getMyProfiles().filter(
+        (p) => isValidUuid(p.id) && p.id.toLowerCase() !== senderLower
+      )
 
       const profileDirectory = new Map<string, Profile>()
       for (const p of [...approvedProfiles, ...ownOthers]) {
-        if (p.id !== currentSenderId && !p.is_banned) {
+        if (isValidUuid(p.id) && p.id.toLowerCase() !== senderLower && !p.is_banned) {
           profileDirectory.set(p.id, p)
         }
       }
@@ -227,7 +254,7 @@ export function Chat({
       if (fetchedMessages) {
         for (const msg of fetchedMessages) {
           const peerId = msg.sender_id === currentSenderId ? msg.receiver_id : msg.sender_id
-          if (!peerId || peerId === currentSenderId) continue
+          if (!peerId || !isValidUuid(peerId) || peerId.toLowerCase() === senderLower) continue
           if (!remoteThreadMap[peerId]) remoteThreadMap[peerId] = []
           remoteThreadMap[peerId].push(msg)
           appendLocalThreadMessage(msg)
@@ -235,14 +262,26 @@ export function Chat({
       }
 
       const peerIdsWithMessages = new Set([
-        ...Object.keys(localThreadMap),
-        ...Object.keys(remoteThreadMap),
+        ...Object.keys(localThreadMap).filter(
+          (pid) => isValidUuid(pid) && pid.toLowerCase() !== senderLower
+        ),
+        ...Object.keys(remoteThreadMap).filter(
+          (pid) => isValidUuid(pid) && pid.toLowerCase() !== senderLower
+        ),
       ])
+      if (
+        preferredChatId &&
+        preferredChatId !== ADMIN_REPORTS_INBOX_ID &&
+        isValidUuid(preferredChatId) &&
+        preferredChatId.toLowerCase() !== senderLower
+      ) {
+        peerIdsWithMessages.add(preferredChatId)
+      }
 
       for (const peerId of peerIdsWithMessages) {
         if (!profileDirectory.has(peerId)) {
           const remoteOrLocal = localAll.find((lp) => lp.id === peerId) || (await fetchProfileById(peerId))
-          if (remoteOrLocal && !remoteOrLocal.is_banned) {
+          if (remoteOrLocal && isValidUuid(remoteOrLocal.id) && !remoteOrLocal.is_banned) {
             profileDirectory.set(peerId, remoteOrLocal)
           }
         }
@@ -290,6 +329,7 @@ export function Chat({
       if (preferredChatId && convList.some((c) => c.profileId === preferredChatId)) {
         setActiveChatId(preferredChatId)
         markThreadAsSeen(currentSenderId, preferredChatId)
+        setMobileView('thread')
       } else if (convList.length > 0) {
         setActiveChatId((prev) => {
           if (prev && convList.some((c) => c.profileId === prev)) return prev
@@ -304,11 +344,24 @@ export function Chat({
   }, [])
 
   useEffect(() => {
-    const mine = getMyProfiles()
-    setMyProfiles(mine)
-    const activeId = getActiveProfileId()
-    setSenderProfileId(activeId)
-    buildConversations(activeId, initialChatId)
+    const refreshAuthAndProfile = () => {
+      const mine = getMyProfiles()
+      setMyProfiles(mine)
+      const activeId = getActiveProfileId()
+      setSenderProfileId(activeId)
+      setAdminTokenState(getStoredAdminToken())
+      return activeId
+    }
+
+    const activeId = refreshAuthAndProfile()
+    void buildConversations(activeId, initialChatId)
+
+    void syncMyProfilesStatus().then((synced) => {
+      setMyProfiles(synced)
+      const nextActiveId = getActiveProfileId()
+      setSenderProfileId(nextActiveId)
+    })
+
     void fetchAdminStatus().then(async (status) => {
       setAdminEmail(status.adminEmail)
       if (!getStoredAdminToken()) {
@@ -318,6 +371,15 @@ export function Chat({
         }
       }
     })
+
+    const onAuthChanged = () => {
+      const nextId = refreshAuthAndProfile()
+      void buildConversations(nextId, activeChatIdRef.current || initialChatId)
+    }
+    window.addEventListener(AUTH_CHANGED_EVENT, onAuthChanged)
+    return () => {
+      window.removeEventListener(AUTH_CHANGED_EVENT, onAuthChanged)
+    }
   }, [initialChatId, buildConversations, setAdminToken])
 
   const loadInboxReports = useCallback(
@@ -327,7 +389,7 @@ export function Chat({
       setReportsError('')
       try {
         const res = await fetch('/api/admin/reports', {
-          headers: { Authorization: `Bearer ${token}` },
+          headers: { 'X-Admin-Token': token },
         })
         const json = (await res.json().catch(() => ({}))) as {
           ok?: boolean
@@ -406,7 +468,7 @@ export function Chat({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
+          'X-Admin-Token': adminToken,
         },
         body: JSON.stringify({ profileId: reportedId, action: 'ban' }),
       })
@@ -493,9 +555,165 @@ export function Chat({
     loadActiveThread(senderProfileId, activeChatId)
   }, [senderProfileId, activeChatId, loadActiveThread])
 
-  // Global realtime listener for ALL incoming/outgoing messages for senderProfileId + new user profiles
+  const syncInboxMessages = useCallback(async (currentSenderId: string) => {
+    if (!currentSenderId) return
+    await hydrateSupabaseFromServerConfig()
+    let fetchedMessages: PrivateMessage[] | null = null
+
+    if (hasDirectClientSupabase()) {
+      try {
+        const { data, error } = await supabase
+          .from('messages')
+          .select('*')
+          .or(`sender_id.eq.${currentSenderId},receiver_id.eq.${currentSenderId}`)
+          .order('created_at', { ascending: true })
+
+        if (!error && data) {
+          fetchedMessages = data as PrivateMessage[]
+        }
+      } catch {
+        // fall through to server proxy
+      }
+    }
+
+    if (!fetchedMessages) {
+      try {
+        const res = await fetch(`/api/messages?profileId=${encodeURIComponent(currentSenderId)}`)
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean
+          messages?: PrivateMessage[]
+        }
+        if (res.ok && json.ok && Array.isArray(json.messages)) {
+          fetchedMessages = json.messages
+        }
+      } catch {
+        return
+      }
+    }
+
+    if (!fetchedMessages) return
+
+    const byPeer: Record<string, PrivateMessage[]> = {}
+    for (const msg of fetchedMessages) {
+      appendLocalThreadMessage(msg)
+      const peerId = msg.sender_id === currentSenderId ? msg.receiver_id : msg.sender_id
+      if (!peerId || peerId === currentSenderId) continue
+      if (!byPeer[peerId]) byPeer[peerId] = []
+      byPeer[peerId].push(msg)
+    }
+
+    const currentActivePeer = activeChatIdRef.current
+    if (currentActivePeer && currentActivePeer !== ADMIN_REPORTS_INBOX_ID) {
+      const localMsgs = getLocalThreadMessages(currentSenderId, currentActivePeer)
+      const merged = new Map<string, PrivateMessage>()
+      for (const m of localMsgs) merged.set(m.id, m)
+      for (const m of byPeer[currentActivePeer] || []) merged.set(m.id, m)
+      const sortedActive = Array.from(merged.values()).sort(
+        (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+      )
+      setMessages((prev) => {
+        if (
+          prev.length === sortedActive.length &&
+          prev.every((m, idx) => m.id === sortedActive[idx]?.id)
+        ) {
+          return prev
+        }
+        return sortedActive
+      })
+      markThreadAsSeen(currentSenderId, currentActivePeer)
+    }
+
+    const existingIds = new Set(conversationsRef.current.map((c) => c.profileId))
+    setConversations((prev) => {
+      const updated = prev.map((c) => {
+        const peerMsgs = byPeer[c.profileId]
+        if (!peerMsgs || peerMsgs.length === 0) return c
+        const latest = peerMsgs[peerMsgs.length - 1]
+        const lastSeen = getLastSeenTimestamp(currentSenderId, c.profileId)
+        const unreadCount =
+          c.profileId === currentActivePeer
+            ? 0
+            : peerMsgs.filter(
+                (m) =>
+                  m.sender_id === c.profileId &&
+                  m.receiver_id === currentSenderId &&
+                  new Date(m.created_at).getTime() > lastSeen
+              ).length
+        return {
+          ...c,
+          lastMessage: getMessagePreviewText(latest.content),
+          lastTime: formatMessageTime(latest.created_at),
+          lastTimestamp: new Date(latest.created_at).getTime(),
+          unreadCount,
+        }
+      })
+      updated.sort((a, b) => {
+        if (b.lastTimestamp !== a.lastTimestamp) return b.lastTimestamp - a.lastTimestamp
+        return a.profileName.localeCompare(b.profileName)
+      })
+      return updated
+    })
+
+    const missingPeerIds = Object.keys(byPeer).filter((pid) => !existingIds.has(pid))
+    if (missingPeerIds.length > 0) {
+      for (const pid of missingPeerIds) {
+        const peerProfile = await fetchProfileById(pid)
+        if (!peerProfile || peerProfile.is_banned) continue
+        const peerMsgs = byPeer[pid] || []
+        const latest = peerMsgs[peerMsgs.length - 1]
+        if (!latest) continue
+        const lastSeen = getLastSeenTimestamp(currentSenderId, pid)
+        const unreadCount =
+          pid === currentActivePeer
+            ? 0
+            : peerMsgs.filter(
+                (m) =>
+                  m.sender_id === pid &&
+                  m.receiver_id === currentSenderId &&
+                  new Date(m.created_at).getTime() > lastSeen
+              ).length
+        setConversations((prev) => {
+          if (prev.some((c) => c.profileId === pid)) return prev
+          const added: Conversation = {
+            profileId: peerProfile.id,
+            profileName: peerProfile.full_name,
+            profilePhoto: peerProfile.photo_url || '',
+            village: peerProfile.village || 'Mopani',
+            municipality: peerProfile.municipality || 'Limpopo',
+            whatsapp: peerProfile.whatsapp || '',
+            isVerified: isProfileIdentityVerified(peerProfile),
+            lastMessage: getMessagePreviewText(latest.content),
+            lastTime: formatMessageTime(latest.created_at),
+            lastTimestamp: new Date(latest.created_at).getTime(),
+            unreadCount,
+          }
+          return [added, ...prev].sort((a, b) => b.lastTimestamp - a.lastTimestamp)
+        })
+      }
+    }
+  }, [])
+
+  // Auto-poll verification status while waiting for admin selfie approval
+  const senderIsVerified = activeSenderProfile ? isProfileVerifiedForConnect(activeSenderProfile) : false
+  useEffect(() => {
+    if (!activeSenderProfile || senderIsVerified || adminToken) return
+    const timer = window.setInterval(() => {
+      void syncMyProfilesStatus().then((synced) => {
+        setMyProfiles(synced)
+        setSenderProfileId(getActiveProfileId())
+      })
+    }, 10000)
+    return () => window.clearInterval(timer)
+  }, [activeSenderProfile, senderIsVerified, adminToken])
+
+  // Global realtime listener + background polling for ALL incoming/outgoing messages for senderProfileId
   useEffect(() => {
     if (!senderProfileId) return
+
+    let cancelled = false
+    let msgChannel: ReturnType<typeof supabase.channel> | null = null
+    let profileChannel: ReturnType<typeof supabase.channel> | null = null
+    let pollTimer: number | null = null
 
     const handleIncomingMessage = async (newMsg: PrivateMessage) => {
       const involvesSender =
@@ -542,7 +760,6 @@ export function Chat({
         return prev
       })
 
-      // If this peer wasn't in our conversation list yet, fetch their profile and add them
       const peerProfile = await fetchProfileById(peerId)
       if (peerProfile && !peerProfile.is_banned) {
         setConversations((prev) => {
@@ -565,66 +782,89 @@ export function Chat({
       }
     }
 
-    const msgChannel = supabase
-      .channel(`user-inbox-${senderProfileId}`)
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'messages' },
-        (payload) => {
-          handleIncomingMessage(payload.new as PrivateMessage)
-        }
-      )
-      .subscribe()
-
-    const profileChannel = supabase
-      .channel(`user-directory-${senderProfileId}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'profiles' },
-        () => {
-          buildConversations(senderProfileId, activeChatIdRef.current)
-        }
-      )
-      .subscribe()
-
     if (typeof BroadcastChannel !== 'undefined') {
       broadcastRef.current = new BroadcastChannel('mopani_private_chat')
       broadcastRef.current.onmessage = (event) => {
         const incoming = event.data as PrivateMessage
-        if (incoming) handleIncomingMessage(incoming)
+        if (incoming) void handleIncomingMessage(incoming)
       }
     }
 
     const handleStorage = () => {
-      if (activeChatIdRef.current) {
-        loadActiveThread(senderProfileId, activeChatIdRef.current)
+      if (activeChatIdRef.current && activeChatIdRef.current !== ADMIN_REPORTS_INBOX_ID) {
+        void loadActiveThread(senderProfileId, activeChatIdRef.current)
+      }
+    }
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState !== 'hidden') {
+        void syncInboxMessages(senderProfileId)
       }
     }
     window.addEventListener('storage', handleStorage)
+    window.addEventListener('focus', handleVisibilityOrFocus)
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus)
 
-    const pollTimer = !hasDirectClientSupabase()
-      ? window.setInterval(() => {
-          if (activeChatIdRef.current) {
-            void loadActiveThread(senderProfileId, activeChatIdRef.current)
-          }
-        }, 8000)
-      : null
+    void (async () => {
+      await hydrateSupabaseFromServerConfig()
+      if (cancelled) return
+
+      const directReady = hasDirectClientSupabase()
+      if (directReady) {
+        msgChannel = supabase
+          .channel(`user-inbox-${senderProfileId}`)
+          .on(
+            'postgres_changes',
+            { event: 'INSERT', schema: 'public', table: 'messages' },
+            (payload) => {
+              void handleIncomingMessage(payload.new as PrivateMessage)
+            }
+          )
+          .subscribe()
+
+        profileChannel = supabase
+          .channel(`user-directory-${senderProfileId}`)
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'profiles' },
+            () => {
+              void buildConversations(senderProfileId, activeChatIdRef.current)
+            }
+          )
+          .subscribe()
+      }
+
+      const pollIntervalMs = directReady ? 15000 : 4000
+      pollTimer = window.setInterval(() => {
+        if (document.visibilityState !== 'hidden') {
+          void syncInboxMessages(senderProfileId)
+        }
+      }, pollIntervalMs)
+    })()
 
     return () => {
-      supabase.removeChannel(msgChannel)
-      supabase.removeChannel(profileChannel)
+      cancelled = true
+      if (msgChannel) supabase.removeChannel(msgChannel)
+      if (profileChannel) supabase.removeChannel(profileChannel)
       if (pollTimer !== null) {
         window.clearInterval(pollTimer)
       }
       broadcastRef.current?.close()
       broadcastRef.current = null
       window.removeEventListener('storage', handleStorage)
+      window.removeEventListener('focus', handleVisibilityOrFocus)
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus)
     }
-  }, [senderProfileId, buildConversations, loadActiveThread])
+  }, [senderProfileId, buildConversations, loadActiveThread, syncInboxMessages])
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+    const prev = lastScrollMetaRef.current
+    const chatChanged = prev.chatId !== activeChatId
+    const addedMessages = messages.length > prev.count
+    if (chatChanged || addedMessages) {
+      messagesEndRef.current?.scrollIntoView({ behavior: chatChanged ? 'auto' : 'smooth' })
+    }
+    lastScrollMetaRef.current = { chatId: activeChatId, count: messages.length }
+  }, [messages, activeChatId])
 
   const handleFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
     setChatError('')
@@ -643,7 +883,33 @@ export function Chat({
     e.preventDefault()
     if ((!inputText.trim() && !selectedFile) || !activeChatId || !senderProfileId || sending) return
 
-    if (!adminToken && activeSenderProfile && !isProfileVerifiedForConnect(activeSenderProfile)) {
+    let effectiveSenderId = senderProfileId.trim()
+    let effectiveSenderProfile = activeSenderProfile
+
+    if (!isValidUuid(effectiveSenderId)) {
+      const normalizedMine = getMyProfiles()
+      const refreshedId = getActiveProfileId()
+      setMyProfiles(normalizedMine)
+      if (refreshedId) {
+        setSenderProfileId(refreshedId)
+        effectiveSenderId = refreshedId
+        effectiveSenderProfile =
+          normalizedMine.find((p) => p.id === refreshedId) || normalizedMine[0] || null
+      }
+    }
+
+    if (!isValidUuid(effectiveSenderId)) {
+      setChatError('Your active profile ID could not be validated. Please open My Profile and re-save your profile.')
+      return
+    }
+
+    const receiverId = activeChatId.trim()
+    if (!isValidUuid(receiverId) || effectiveSenderId.toLowerCase() === receiverId.toLowerCase()) {
+      setChatError('Please choose another member from the chat list to send a private message.')
+      return
+    }
+
+    if (!adminToken && effectiveSenderProfile && !isProfileVerifiedForConnect(effectiveSenderProfile)) {
       setChatError('Please verify your profile with Email or Selfie before sending messages.')
       return
     }
@@ -656,19 +922,24 @@ export function Chat({
       let messageContent = text
 
       if (selectedFile) {
-        const pairKey = getPrivatePairKey(senderProfileId, activeChatId)
+        const pairKey = getPrivatePairKey(effectiveSenderId, receiverId)
         const uploadRes = await uploadFileToSupabase(
           selectedFile,
           'chat',
           selectedFile.name,
-          pairKey
+          pairKey,
+          {
+            senderId: effectiveSenderId,
+            receiverId,
+            adminToken: adminToken || undefined,
+          }
         )
 
         if (!uploadRes.url) {
           setChatError(
             uploadRes.error
-              ? `Could not upload file to Supabase Storage (${uploadRes.error}). Check your Supabase anon key and mopani-files bucket.`
-              : 'Could not upload file. Please try a smaller file or verify Supabase Storage setup.'
+              ? `Could not upload file (${uploadRes.error}).`
+              : 'Could not upload file. Please try a smaller file or check your connection.'
           )
           setSending(false)
           return
@@ -691,27 +962,116 @@ export function Chat({
       let serverUnavailable = false
 
       try {
-        const res = await fetch('/api/messages/send', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            id: optimisticId,
-            sender_id: senderProfileId,
-            receiver_id: activeChatId,
-            content: messageContent,
-          }),
-        })
-        const json = (await res.json().catch(() => ({}))) as {
-          ok?: boolean
-          message?: PrivateMessage
-          error?: string
+        const needsAdminTokenInBody = Boolean(
+          adminToken && (!effectiveSenderProfile || !isProfileVerifiedForConnect(effectiveSenderProfile))
+        )
+        const postSend = async (fromId: string, includeAdminToken = needsAdminTokenInBody) => {
+          const res = await fetch('/api/messages/send', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              id: optimisticId,
+              sender_id: fromId,
+              receiver_id: receiverId,
+              content: messageContent,
+              ...(includeAdminToken && adminToken ? { admin_token: adminToken } : {}),
+            }),
+          })
+          const rawText = await res.text().catch(() => '')
+          let json: {
+            ok?: boolean
+            code?: string
+            message?: PrivateMessage
+            error?: string
+          } = {}
+          try {
+            if (rawText) json = JSON.parse(rawText) as typeof json
+          } catch {
+            json = {}
+          }
+          return { res, rawText, json }
         }
+
+        let attempt = await postSend(effectiveSenderId)
+        if (attempt.res.status === 403 && !attempt.json.error) {
+          await fetch('/api/health', { credentials: 'same-origin' }).catch(() => {})
+          attempt = await postSend(effectiveSenderId, false)
+        }
+        if (
+          (attempt.json.code === 'SENDER_NOT_FOUND' ||
+            /sender profile not found/i.test(attempt.json.error || '')) &&
+          effectiveSenderProfile
+        ) {
+          const synced = await saveProfileToSupabase({
+            ...effectiveSenderProfile,
+            id: effectiveSenderId,
+          })
+          if (synced.syncedToSupabase) {
+            const updatedMine = updateMyProfile(synced.profile)
+            setMyProfiles(updatedMine)
+            setActiveProfileId(synced.profile.id)
+            setSenderProfileId(synced.profile.id)
+            effectiveSenderId = synced.profile.id
+            attempt = await postSend(effectiveSenderId)
+          } else if (
+            synced.existingProfileId &&
+            isValidUuid(synced.existingProfileId) &&
+            synced.existingProfileId.toLowerCase() !== receiverId.toLowerCase()
+          ) {
+            const existingRemote = await fetchProfileById(synced.existingProfileId)
+            const adoptedProfile: Profile = existingRemote
+              ? { ...effectiveSenderProfile, ...existingRemote, id: synced.existingProfileId }
+              : { ...effectiveSenderProfile, id: synced.existingProfileId }
+            if (effectiveSenderId !== synced.existingProfileId) {
+              deleteMyProfile(effectiveSenderId)
+            }
+            const updatedMine = updateMyProfile(adoptedProfile)
+            setMyProfiles(updatedMine)
+            setActiveProfileId(adoptedProfile.id)
+            setSenderProfileId(adoptedProfile.id)
+            effectiveSenderId = adoptedProfile.id
+            attempt = await postSend(effectiveSenderId)
+          } else if (synced.error) {
+            setChatError(`Could not sync your sender profile (${synced.error}).`)
+            return
+          }
+        }
+
+        const { res, rawText, json } = attempt
         if (res.ok && json.ok && json.message) {
           persisted = json.message
-        } else if (res.status === 503 || res.status === 404) {
+        } else if (
+          res.status === 503 ||
+          (res.status === 404 && !json.error) ||
+          (res.status === 403 && !json.error && hasDirectClientSupabase())
+        ) {
           serverUnavailable = true
+        } else if (res.status === 403 && !json.error) {
+          setChatError(
+            'The preview session blocked this request (HTTP 403 Forbidden). Please refresh the page and try sending again.'
+          )
+          return
         } else {
-          setChatError(json.error || 'Unable to send message right now.')
+          if (json.code === 'VERIFICATION_REQUIRED') {
+            if (adminToken) {
+              setAdminToken('')
+            }
+            void syncMyProfilesStatus().then((synced) => {
+              setMyProfiles(synced)
+              setSenderProfileId(getActiveProfileId())
+            })
+          }
+          const fallbackSnippet =
+            !json.error && rawText
+              ? rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120)
+              : ''
+          setChatError(
+            json.error ||
+              (fallbackSnippet
+                ? `Unable to send message (HTTP ${res.status}): ${fallbackSnippet}`
+                : `Unable to send message right now (HTTP ${res.status || 'network'}).`)
+          )
           return
         }
       } catch {
@@ -724,8 +1084,8 @@ export function Chat({
           .insert([
             {
               id: optimisticId,
-              sender_id: senderProfileId,
-              receiver_id: activeChatId,
+              sender_id: effectiveSenderId,
+              receiver_id: receiverId,
               content: messageContent,
             },
           ])
@@ -742,8 +1102,8 @@ export function Chat({
         (serverUnavailable
           ? {
               id: optimisticId,
-              sender_id: senderProfileId,
-              receiver_id: activeChatId,
+              sender_id: effectiveSenderId,
+              receiver_id: receiverId,
               content: messageContent,
               created_at: nowIso,
             }
@@ -753,17 +1113,17 @@ export function Chat({
 
       setInputText('')
       setSelectedFile(null)
-      setMessages((prev) => [...prev, finalMsg])
+      setMessages((prev) => (prev.some((m) => m.id === finalMsg.id) ? prev : [...prev, finalMsg]))
       appendLocalThreadMessage(finalMsg)
-      markThreadAsSeen(senderProfileId, activeChatId)
+      markThreadAsSeen(effectiveSenderId, receiverId)
       broadcastRef.current?.postMessage(finalMsg)
 
       const preview = getMessagePreviewText(messageContent)
       const timeLabel = formatMessageTime(finalMsg.created_at)
 
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.profileId === activeChatId
+      setConversations((prev) => {
+        const updated = prev.map((c) =>
+          c.profileId === receiverId
             ? {
                 ...c,
                 lastMessage: preview,
@@ -773,7 +1133,9 @@ export function Chat({
               }
             : c
         )
-      )
+        updated.sort((a, b) => b.lastTimestamp - a.lastTimestamp)
+        return updated
+      })
 
       if (persisted) {
         void fetch('/api/chat/notify', {
@@ -781,8 +1143,8 @@ export function Chat({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             message_id: persisted.id,
-            sender_id: senderProfileId,
-            receiver_id: activeChatId,
+            sender_id: effectiveSenderId,
+            receiver_id: receiverId,
             content: messageContent,
           }),
         }).catch(() => {})
@@ -900,18 +1262,49 @@ export function Chat({
     .map((m) => ({ msg: m, parsed: parseMessageContent(m.content) }))
     .filter((item) => item.parsed.isFile && item.parsed.attachment)
 
-  return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-      <BackButton onClick={onBack} label="Back to Discover" />
+  const senderDisplayName = activeSenderProfile?.full_name || adminEmail || 'You'
 
-      <div className="bg-white rounded-3xl shadow-xl border border-rose-100 overflow-hidden grid grid-cols-1 md:grid-cols-3 h-[76vh]">
-        <div className="border-r border-gray-100 flex flex-col bg-gray-50/50 min-h-0">
+  const handleManualRefresh = async () => {
+    if (!senderProfileId || refreshingThread) return
+    setRefreshingThread(true)
+    try {
+      await syncInboxMessages(senderProfileId)
+    } finally {
+      setRefreshingThread(false)
+    }
+  }
+
+  return (
+    <div className="max-w-7xl mx-auto px-2 sm:px-6 lg:px-8 py-2 sm:py-6">
+      <div className="mb-1 sm:mb-0">
+        <BackButton onClick={onBack} label="Back to Discover" />
+      </div>
+
+      <div className="bg-white rounded-2xl sm:rounded-3xl shadow-xl border border-rose-100 overflow-hidden grid grid-cols-1 md:grid-cols-3 h-[calc(100dvh-10.5rem)] min-h-[420px] md:h-[calc(100vh-11rem)] md:min-h-[520px] max-h-[780px]">
+        <div
+          className={`${
+            mobileView === 'thread' && activeChatId ? 'hidden md:flex' : 'flex'
+          } border-r border-gray-100 flex-col bg-gray-50/50 min-h-0`}
+        >
           <div className="p-4 border-b border-gray-100 bg-white space-y-3">
-            <div>
-              <h2 className="text-lg font-black text-gray-900 flex items-center gap-2">
-                <Lock className="w-4 h-4 text-rose-600" /> Private Messages
-              </h2>
-              <p className="text-xs text-gray-500">Real-time chat & file sharing with app users</p>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-black text-gray-900 flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-rose-600" /> Private Messages
+                </h2>
+                <p className="text-xs text-gray-500">Real-time chat & file sharing with app users</p>
+              </div>
+              {senderProfileId && (
+                <button
+                  type="button"
+                  onClick={() => void handleManualRefresh()}
+                  disabled={refreshingThread}
+                  title="Check for new messages"
+                  className="p-2 rounded-xl border border-gray-200 text-gray-600 hover:bg-gray-50 hover:text-rose-700 transition shrink-0"
+                >
+                  <RefreshCw className={`w-4 h-4 ${refreshingThread ? 'animate-spin' : ''}`} />
+                </button>
+              )}
             </div>
 
             {activeSenderProfile ? (
@@ -968,6 +1361,7 @@ export function Chat({
                 onClick={() => {
                   setActiveChatId(ADMIN_REPORTS_INBOX_ID)
                   setShowSharedFiles(false)
+                  setMobileView('thread')
                 }}
                 className={`p-4 flex items-center gap-3 cursor-pointer transition border-l-4 ${
                   activeChatId === ADMIN_REPORTS_INBOX_ID
@@ -1019,6 +1413,8 @@ export function Chat({
                     onClick={() => {
                       setActiveChatId(c.profileId)
                       setShowSharedFiles(false)
+                      setChatError('')
+                      setMobileView('thread')
                       markThreadAsSeen(senderProfileId, c.profileId)
                       setConversations((prev) =>
                         prev.map((item) =>
@@ -1054,11 +1450,23 @@ export function Chat({
           </div>
         </div>
 
-        <div className="md:col-span-2 flex flex-col bg-white min-h-0">
+        <div
+          className={`${
+            mobileView === 'thread' && activeChatId ? 'flex' : 'hidden md:flex'
+          } md:col-span-2 flex-col bg-white min-h-0`}
+        >
           {activeChatId === ADMIN_REPORTS_INBOX_ID && isAdminInboxEligible ? (
             <>
               <div className="p-4 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2 bg-amber-50/50 shadow-xs">
                 <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setMobileView('list')}
+                    className="md:hidden p-2 -ml-1 rounded-xl border border-amber-200 bg-white text-gray-700 hover:bg-amber-50"
+                    aria-label="Back to chats"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
                   <div className="w-10 h-10 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center shrink-0 border border-amber-200">
                     <ShieldCheck className="w-5 h-5" />
                   </div>
@@ -1211,28 +1619,45 @@ export function Chat({
             </>
           ) : activeConversation ? (
             <>
-              <div className="p-4 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2 bg-white shadow-xs">
-                <div className="flex items-center gap-3">
+              <div className="p-3 sm:p-4 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2 bg-white shadow-xs shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setMobileView('list')}
+                    className="md:hidden p-2 -ml-1 rounded-xl border border-gray-200 text-gray-700 hover:bg-gray-50 shrink-0"
+                    aria-label="Back to chats"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
                   <ProfileAvatar
                     src={activeConversation.profilePhoto}
                     name={activeConversation.profileName}
                     className="w-10 h-10 rounded-full shadow-xs shrink-0"
                     textSizeClass="text-xs"
                   />
-                  <div>
-                    <h3 className="text-sm font-bold text-gray-900 flex items-center gap-1.5">
-                      <span>{activeConversation.profileName}</span>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-gray-900 flex items-center gap-1.5 truncate">
+                      <span className="truncate">{activeConversation.profileName}</span>
                       {activeConversation.isVerified && (
                         <BadgeCheck className="w-4 h-4 text-emerald-600 shrink-0" aria-label="Verified profile" />
                       )}
                     </h3>
-                    <p className="text-[11px] text-rose-600 font-medium flex items-center gap-1">
-                      <Lock className="w-3 h-3" /> Private chat · {activeConversation.village}, {activeConversation.municipality}
+                    <p className="text-[11px] text-rose-600 font-medium flex items-center gap-1 truncate">
+                      <Lock className="w-3 h-3 shrink-0" /> Private chat · {activeConversation.village}, {activeConversation.municipality}
                     </p>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={refreshingThread}
+                    onClick={() => void handleManualRefresh()}
+                    title="Refresh messages"
+                    className="p-2 rounded-xl border border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100 transition"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${refreshingThread ? 'animate-spin' : ''}`} />
+                  </button>
                   <button
                     type="button"
                     onClick={() => setShowSharedFiles((prev) => !prev)}
@@ -1319,7 +1744,7 @@ export function Chat({
                   )}
                 </div>
               ) : (
-                <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-gradient-to-b from-gray-50/50 to-rose-50/20">
+                <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-4 space-y-3 bg-gradient-to-b from-gray-50/50 to-rose-50/20">
                   {messages.length === 0 ? (
                     <div className="h-full flex flex-col items-center justify-center text-center px-6 py-12">
                       <div className="w-12 h-12 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mb-3">
@@ -1329,7 +1754,7 @@ export function Chat({
                         Private conversation with {activeConversation.profileName}
                       </p>
                       <p className="text-xs text-gray-500 mt-1 max-w-sm">
-                        Only {activeSenderProfile.full_name} and {activeConversation.profileName} can see messages and files in this thread. Send a message or attach a file below.
+                        Only {senderDisplayName} and {activeConversation.profileName} can see messages and files in this thread. Send a message or attach a file below.
                       </p>
                     </div>
                   ) : (
@@ -1407,12 +1832,12 @@ export function Chat({
                 </div>
               )}
 
-              <div className="border-t border-gray-100 bg-white p-3 space-y-2">
+              <div className="border-t border-gray-100 bg-white p-2.5 sm:p-3 space-y-2 shrink-0">
                 {chatError && (
                   <div className="bg-red-50 border border-red-200 text-red-700 text-xs font-semibold px-3 py-2 rounded-xl flex items-center gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0" />
-                    <span className="flex-1">{chatError}</span>
-                    <button onClick={() => setChatError('')} className="text-red-500 hover:text-red-700">
+                    <span className="flex-1 min-w-0 break-words">{chatError}</span>
+                    <button onClick={() => setChatError('')} className="text-red-500 hover:text-red-700 shrink-0">
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -1437,36 +1862,49 @@ export function Chat({
                   </div>
                 )}
 
-                <form onSubmit={handleSendMessage} className="flex gap-2 items-center">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    onChange={handleFilePick}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    title="Attach photo or file"
-                    className="p-3 rounded-xl border border-gray-200 text-gray-600 hover:text-rose-700 hover:border-rose-300 hover:bg-rose-50 transition shrink-0"
-                  >
-                    <Paperclip className="w-4 h-4" />
-                  </button>
-                  <input
-                    type="text"
-                    placeholder={`Message ${activeConversation.profileName} privately as ${activeSenderProfile.full_name}...`}
-                    value={inputText}
-                    onChange={(e) => setInputText(e.target.value)}
-                    className="flex-1 border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-rose-500"
-                  />
-                  <button
-                    type="submit"
-                    disabled={sending || (!inputText.trim() && !selectedFile)}
-                    className="bg-rose-700 hover:bg-rose-800 disabled:opacity-50 text-white font-semibold px-5 py-3 rounded-xl shadow-md transition flex items-center gap-2 text-sm shrink-0"
-                  >
-                    <Send className="w-4 h-4" /> {sending ? 'Sending...' : 'Send'}
-                  </button>
-                </form>
+                {!senderProfileId ? (
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-xs text-amber-900 flex items-center justify-between gap-3">
+                    <span>Create or restore your member profile in My Profile to send direct 1-on-1 messages.</span>
+                    <button
+                      type="button"
+                      onClick={onGoMyProfile}
+                      className="font-bold text-rose-700 hover:underline shrink-0"
+                    >
+                      Go to My Profile
+                    </button>
+                  </div>
+                ) : (
+                  <form onSubmit={handleSendMessage} className="flex gap-1.5 sm:gap-2 items-center min-w-0">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      onChange={handleFilePick}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      title="Attach photo or file"
+                      className="p-2.5 sm:p-3 rounded-xl border border-gray-200 text-gray-600 hover:text-rose-700 hover:border-rose-300 hover:bg-rose-50 transition shrink-0"
+                    >
+                      <Paperclip className="w-4 h-4" />
+                    </button>
+                    <input
+                      type="text"
+                      placeholder={`Message ${activeConversation.profileName}...`}
+                      value={inputText}
+                      onChange={(e) => setInputText(e.target.value)}
+                      className="flex-1 min-w-0 border border-gray-200 rounded-xl px-3 sm:px-4 py-2.5 sm:py-3 text-sm focus:outline-none focus:ring-2 focus:ring-rose-500"
+                    />
+                    <button
+                      type="submit"
+                      disabled={sending || (!inputText.trim() && !selectedFile)}
+                      className="bg-rose-700 hover:bg-rose-800 disabled:opacity-50 text-white font-semibold px-3.5 sm:px-5 py-2.5 sm:py-3 rounded-xl shadow-md transition flex items-center gap-1.5 sm:gap-2 text-xs sm:text-sm shrink-0"
+                    >
+                      <Send className="w-4 h-4" /> {sending ? 'Sending...' : 'Send'}
+                    </button>
+                  </form>
+                )}
               </div>
             </>
           ) : (

@@ -19,6 +19,7 @@ import {
   isProfileIdentityVerified,
   isProfileVerifiedForConnect,
   normalizePhone,
+  syncMyProfilesStatus,
 } from '@/utils/profileStorage'
 import {
   AlertCircle,
@@ -95,6 +96,9 @@ export function Matches({
 
   useEffect(() => {
     fetchAndCalculateMatches()
+    void syncMyProfilesStatus().then(() => {
+      setActiveProfile(getActiveProfile())
+    })
 
     const channel = supabase
       .channel('public:profiles-matches')

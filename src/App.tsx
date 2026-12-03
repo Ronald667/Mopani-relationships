@@ -182,6 +182,15 @@ export default function App() {
     setActiveTab('chat')
   }
 
+  const handleSelectTab = useCallback((tab: string) => {
+    if (tab !== 'chat') {
+      setSelectedChatRecipientId('')
+    } else {
+      setSelectedChatRecipientId('')
+    }
+    setActiveTab(tab)
+  }, [])
+
   const handleGlobalLogout = async () => {
     await signOutAccountSession()
     clearActiveSessionProfiles()
@@ -211,7 +220,7 @@ export default function App() {
 
       <Navbar
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
+        setActiveTab={handleSelectTab}
         onOpenLogin={() => setLoginModalOpen(true)}
         onLogout={() => void handleGlobalLogout()}
       />
@@ -260,7 +269,7 @@ export default function App() {
         {activeTab === 'myprofile' && (
           <MyProfile
             onGoRegister={() => setActiveTab('register')}
-            onOpenChat={() => setActiveTab('chat')}
+            onOpenChat={() => handleSelectTab('chat')}
             onBack={() => setActiveTab('discover')}
           />
         )}

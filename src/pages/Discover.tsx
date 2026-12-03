@@ -25,6 +25,7 @@ import {
   isProfileVerifiedForConnect,
   normalizePhone,
   sortProfilesBoostFirst,
+  syncMyProfilesStatus,
 } from '@/utils/profileStorage'
 import {
   AlertCircle,
@@ -149,6 +150,11 @@ export function Discover({
 
   useEffect(() => {
     fetchProfiles()
+    void syncMyProfilesStatus().then(() => {
+      const nextId = getActiveProfileId()
+      setActiveProfileIdState(nextId)
+      setActiveProfile(getActiveProfile())
+    })
 
     const channel = supabase
       .channel('public:profiles-discover')
