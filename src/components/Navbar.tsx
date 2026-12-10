@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { AUTH_CHANGED_EVENT, getMyProfiles } from '@/utils/profileStorage'
 import { getStoredAdminToken } from '@/utils/adminSession'
+import { PWAInstallButton } from './PWAInstallButton'
 
 interface NavbarProps {
   activeTab: string
@@ -138,6 +139,8 @@ export function Navbar({ activeTab, setActiveTab, onOpenLogin, onLogout }: Navba
               <Trash2 className="w-4 h-4" /> Delete
             </button>
 
+            <PWAInstallButton />
+
             {isSignedIn ? (
               <button
                 type="button"
@@ -159,6 +162,7 @@ export function Navbar({ activeTab, setActiveTab, onOpenLogin, onLogout }: Navba
 
           {/* Mobile menu button */}
           <div className="flex md:hidden items-center gap-1.5">
+            <PWAInstallButton compact />
             <button
               onClick={() => setActiveTab('myprofile')}
               className="bg-rose-700 text-white text-xs font-bold px-3 py-2 rounded-xl shadow-xs"

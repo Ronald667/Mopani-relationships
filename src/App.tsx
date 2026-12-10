@@ -12,6 +12,7 @@ import { DeleteData } from './pages/DeleteData'
 import { Admin } from './pages/Admin'
 import { Logo } from './components/Logo'
 import { SupabaseDiagnosticAlert } from './components/SupabaseDiagnosticAlert'
+import { OfflineIndicator } from './components/OfflineIndicator'
 import { getGoogleMapsApiKey, isGmpQuotaError } from './lib/googleMaps'
 import { consumeEmailVerificationFromUrl, signOutAccountSession, supabase, setVerifiedAuthToken, hasDirectClientSupabase } from './lib/supabase'
 import {
@@ -361,6 +362,7 @@ export default function App() {
           setActiveTab('myprofile')
         }}
       />
+      <OfflineIndicator />
     </div>
   )
 

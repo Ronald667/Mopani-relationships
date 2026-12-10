@@ -77,8 +77,6 @@ const STORAGE_BUCKET = resolveValidStorageBucket([
 ])
 
 const NOTIFY_WEBHOOK_SECRET = (process.env.NOTIFY_WEBHOOK_SECRET || '').trim()
-const PAYSTACK_SECRET_KEY = (process.env.PAYSTACK_SECRET_KEY || '').trim()
-const STRIPE_SECRET_KEY = (process.env.STRIPE_SECRET_KEY || '').trim()
 const GOOGLE_MAPS_API_KEY = (
   process.env.VITE_GOOGLE_MAPS_API_KEY ||
   process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ||
@@ -2453,8 +2451,8 @@ async function startServer() {
       priceZarCents: BOOST_PRICE_ZAR_CENTS,
       currency: 'ZAR',
       gateways: {
-        paystack: Boolean(PAYSTACK_SECRET_KEY),
-        stripe: Boolean(STRIPE_SECRET_KEY),
+        paystack: false,
+        stripe: false,
         sandbox: true,
       },
     })
@@ -2642,13 +2640,9 @@ async function startServer() {
       email?: unknown
     }
     const profileId = typeof body.profileId === 'string' ? body.profileId.trim() : ''
-    const requestedGateway =
-      body.gateway === 'stripe' || body.gateway === 'paystack' || body.gateway === 'sandbox'
-        ? body.gateway
-        : 'sandbox'
+    const requestedGateway = body.gateway === 'sandbox' ? 'sandbox' : 'sandbox'
     const paymentMethod =
       body.paymentMethod === 'eft' || body.paymentMethod === 'snapscan' ? body.paymentMethod : 'card'
-    const bodyEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
 
     if (!UUID_RE.test(profileId)) {
       res.status(400).json({ ok: false, error: 'Valid profileId UUID is required' })
@@ -2670,108 +2664,8 @@ async function startServer() {
         return
       }
 
-      const appOrigin = resolveSafeAppOrigin(req)
-      const checkoutEmail = EMAIL_RE.test(loaded.profile.email)
-        ? loaded.profile.email
-        : EMAIL_RE.test(bodyEmail)
-        ? bodyEmail
-        : 'member@mopanisingles.co.za'
-
-      if (requestedGateway === 'stripe' && STRIPE_SECRET_KEY) {
-        const params = new URLSearchParams()
-        params.set('mode', 'payment')
-        params.set(
-          'success_url',
-          `${appOrigin}/?boost_checkout=success&gateway=stripe&profile_id=${encodeURIComponent(
-            profileId
-          )}&session_id={CHECKOUT_SESSION_ID}`
-        )
-        params.set('cancel_url', `${appOrigin}/?boost_checkout=cancelled`)
-        params.set('line_items[0][price_data][currency]', 'zar')
-        params.set('line_items[0][price_data][unit_amount]', String(BOOST_PRICE_ZAR_CENTS))
-        params.set('line_items[0][price_data][product_data][name]', 'Mopani Singles 24-Hour Profile Boost')
-        params.set(
-          'line_items[0][price_data][product_data][description]',
-          'Highlight your profile at the top of the Discover feed for 24 hours'
-        )
-        params.set('line_items[0][quantity]', '1')
-        params.set('metadata[profileId]', profileId)
-        if (EMAIL_RE.test(loaded.profile.email) || EMAIL_RE.test(bodyEmail)) {
-          params.set('customer_email', checkoutEmail)
-        }
-
-        const stripeRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${STRIPE_SECRET_KEY}`,
-            'Content-Type': 'application/x-www-form-urlencoded',
-          },
-          body: params.toString(),
-          signal: AbortSignal.timeout(10000),
-        })
-        const stripeJson = (await stripeRes.json().catch(() => ({}))) as {
-          id?: string
-          url?: string
-          error?: { message?: string }
-        }
-        if (!stripeRes.ok || !stripeJson.url || !stripeJson.id || !stripeJson.url.startsWith('https://')) {
-          res.status(502).json({
-            ok: false,
-            error: stripeJson.error?.message || 'Unable to initialize Stripe checkout session',
-          })
-          return
-        }
-        res.json({
-          ok: true,
-          mode: 'redirect',
-          gateway: 'stripe',
-          reference: stripeJson.id,
-          checkoutUrl: stripeJson.url,
-        })
-        return
-      }
-
-      if (requestedGateway === 'paystack' && PAYSTACK_SECRET_KEY) {
-        const reference = `mopani_boost_${crypto.randomBytes(10).toString('hex')}`
-        const callbackUrl = `${appOrigin}/?boost_checkout=success&gateway=paystack&profile_id=${encodeURIComponent(
-          profileId
-        )}`
-        const paystackRes = await fetch('https://api.paystack.co/transaction/initialize', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${PAYSTACK_SECRET_KEY}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            email: checkoutEmail,
-            amount: BOOST_PRICE_ZAR_CENTS,
-            currency: 'ZAR',
-            reference,
-            callback_url: callbackUrl,
-            metadata: { profileId },
-          }),
-          signal: AbortSignal.timeout(10000),
-        })
-        const paystackJson = (await paystackRes.json().catch(() => ({}))) as {
-          status?: boolean
-          message?: string
-          data?: { authorization_url?: string; reference?: string }
-        }
-        const authUrl = paystackJson.data?.authorization_url || ''
-        if (!paystackRes.ok || !paystackJson.status || !authUrl.startsWith('https://')) {
-          res.status(502).json({
-            ok: false,
-            error: paystackJson.message || 'Unable to initialize Paystack transaction',
-          })
-          return
-        }
-        res.json({
-          ok: true,
-          mode: 'redirect',
-          gateway: 'paystack',
-          reference: paystackJson.data?.reference || reference,
-          checkoutUrl: authUrl,
-        })
+      if (requestedGateway !== 'sandbox') {
+        res.status(400).json({ ok: false, error: 'Unsupported payment gateway' })
         return
       }
 
@@ -2811,15 +2705,12 @@ async function startServer() {
       checkoutToken?: unknown
     }
     const profileId = typeof body.profileId === 'string' ? body.profileId.trim() : ''
-    const gateway =
-      body.gateway === 'stripe' || body.gateway === 'paystack' || body.gateway === 'sandbox'
-        ? body.gateway
-        : ''
+    const gateway = body.gateway === 'sandbox' ? 'sandbox' : ''
     const reference = typeof body.reference === 'string' ? body.reference.trim().slice(0, 128) : ''
     const checkoutToken = typeof body.checkoutToken === 'string' ? body.checkoutToken.trim() : ''
 
     if (!UUID_RE.test(profileId) || !gateway || !reference) {
-      res.status(400).json({ ok: false, error: 'Valid profileId, gateway, and reference are required' })
+      res.status(400).json({ ok: false, error: 'Valid profileId, sandbox gateway, and reference are required' })
       return
     }
 
@@ -2859,85 +2750,14 @@ async function startServer() {
         }
       }
 
-      let verifiedMethod = gateway
-      let verifiedAmountCents = BOOST_PRICE_ZAR_CENTS
-      let verifiedCurrency = 'ZAR'
-
-      if (gateway === 'stripe') {
-        if (!STRIPE_SECRET_KEY) {
-          res.status(503).json({ ok: false, error: 'Stripe gateway is not configured on the server' })
-          return
-        }
-        const stripeRes = await fetch(
-          `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(reference)}`,
-          {
-            headers: { Authorization: `Bearer ${STRIPE_SECRET_KEY}` },
-            signal: AbortSignal.timeout(10000),
-          }
-        )
-        const session = (await stripeRes.json().catch(() => ({}))) as {
-          payment_status?: string
-          amount_total?: number
-          currency?: string
-          metadata?: { profileId?: string }
-        }
-        if (
-          !stripeRes.ok ||
-          session.payment_status !== 'paid' ||
-          typeof session.amount_total !== 'number' ||
-          session.amount_total < BOOST_PRICE_ZAR_CENTS ||
-          (session.metadata?.profileId && session.metadata.profileId !== profileId)
-        ) {
-          res.status(402).json({ ok: false, error: 'Stripe payment has not been completed or verified' })
-          return
-        }
-        verifiedMethod = 'stripe'
-        verifiedAmountCents = session.amount_total
-        verifiedCurrency = (session.currency || 'zar').toUpperCase()
-      } else if (gateway === 'paystack') {
-        if (!PAYSTACK_SECRET_KEY) {
-          res.status(503).json({ ok: false, error: 'Paystack gateway is not configured on the server' })
-          return
-        }
-        const paystackRes = await fetch(
-          `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
-          {
-            headers: { Authorization: `Bearer ${PAYSTACK_SECRET_KEY}` },
-            signal: AbortSignal.timeout(10000),
-          }
-        )
-        const pJson = (await paystackRes.json().catch(() => ({}))) as {
-          status?: boolean
-          data?: {
-            status?: string
-            amount?: number
-            currency?: string
-            metadata?: { profileId?: string }
-          }
-        }
-        if (
-          !paystackRes.ok ||
-          !pJson.status ||
-          pJson.data?.status !== 'success' ||
-          typeof pJson.data?.amount !== 'number' ||
-          pJson.data.amount < BOOST_PRICE_ZAR_CENTS ||
-          (pJson.data.metadata?.profileId && pJson.data.metadata.profileId !== profileId)
-        ) {
-          res.status(402).json({ ok: false, error: 'Paystack payment could not be verified' })
-          return
-        }
-        verifiedMethod = 'paystack'
-        verifiedAmountCents = pJson.data.amount
-        verifiedCurrency = (pJson.data.currency || 'ZAR').toUpperCase()
-      } else {
-        const verifiedSandbox = verifySandboxCheckoutToken(checkoutToken, profileId, reference)
-        if (!verifiedSandbox) {
-          res.status(400).json({ ok: false, error: 'Invalid or expired payment checkout session' })
-          return
-        }
-        verifiedMethod = verifiedSandbox.method
-        verifiedAmountCents = verifiedSandbox.amountCents
+      const verifiedSandbox = verifySandboxCheckoutToken(checkoutToken, profileId, reference)
+      if (!verifiedSandbox) {
+        res.status(400).json({ ok: false, error: 'Invalid or expired payment checkout session' })
+        return
       }
+      const verifiedMethod = verifiedSandbox.method
+      const verifiedAmountCents = verifiedSandbox.amountCents
+      const verifiedCurrency = 'ZAR'
 
       const now = Date.now()
       const existingEndMs = getBoostTimeMs(loaded.profile.boosted_until)
@@ -2983,121 +2803,8 @@ async function startServer() {
     }
   })
 
-  app.post('/api/boost/webhook', async (req: Request, res: Response) => {
-    if (!PAYSTACK_SECRET_KEY) {
-      res.status(503).json({ ok: false, error: 'Paystack gateway is not configured on the server' })
-      return
-    }
-
-    const rawBody = (req as Request & { rawBody?: Buffer }).rawBody
-    const signature = (req.get('x-paystack-signature') || '').trim().toLowerCase()
-    if (!rawBody || !signature) {
-      res.status(401).json({ ok: false, error: 'Missing Paystack webhook signature' })
-      return
-    }
-
-    const expectedSignature = crypto
-      .createHmac('sha512', PAYSTACK_SECRET_KEY)
-      .update(rawBody)
-      .digest('hex')
-      .toLowerCase()
-
-    if (!verifyPlainSecret(signature, expectedSignature)) {
-      res.status(401).json({ ok: false, error: 'Invalid Paystack webhook signature' })
-      return
-    }
-
-    const payload = (req.body && typeof req.body === 'object' ? req.body : {}) as {
-      event?: unknown
-      data?: {
-        reference?: unknown
-        status?: unknown
-        amount?: unknown
-        currency?: unknown
-        metadata?: { profileId?: unknown }
-      }
-    }
-
-    if (payload.event !== 'charge.success') {
-      res.json({ ok: true, ignored: true })
-      return
-    }
-
-    const data = payload.data || {}
-    const reference = typeof data.reference === 'string' ? data.reference.trim().slice(0, 128) : ''
-    const status = typeof data.status === 'string' ? data.status.trim().toLowerCase() : ''
-    const amount = typeof data.amount === 'number' ? data.amount : 0
-    const currency = typeof data.currency === 'string' ? data.currency.toUpperCase() : 'ZAR'
-    const profileId =
-      typeof data.metadata?.profileId === 'string' ? data.metadata.profileId.trim() : ''
-
-    if (
-      !reference ||
-      status !== 'success' ||
-      amount < BOOST_PRICE_ZAR_CENTS ||
-      !UUID_RE.test(profileId)
-    ) {
-      res.json({ ok: true, skipped: true })
-      return
-    }
-
-    try {
-      if (redeemedCheckoutRefs.has(reference)) {
-        res.json({ ok: true, alreadyProcessed: true })
-        return
-      }
-      if (adminSupabase) {
-        const existingTx = await adminSupabase
-          .from('boost_transactions')
-          .select('id')
-          .eq('gateway_reference', reference)
-          .maybeSingle()
-        if (!existingTx.error && existingTx.data) {
-          redeemedCheckoutRefs.add(reference)
-          res.json({ ok: true, alreadyProcessed: true })
-          return
-        }
-      }
-
-      const loaded = await loadProfileForBoost(profileId)
-      if (!loaded.profile || loaded.profile.is_banned) {
-        res.json({ ok: true, skipped: true })
-        return
-      }
-
-      const now = Date.now()
-      const existingEndMs = getBoostTimeMs(loaded.profile.boosted_until)
-      const baseStartMs = existingEndMs > now ? existingEndMs : now
-      const nextBoostedUntil = new Date(
-        baseStartMs + BOOST_DURATION_HOURS * 60 * 60 * 1000
-      ).toISOString()
-      const nowIso = new Date(now).toISOString()
-
-      await persistProfileBoostUpdate(
-        profileId,
-        loaded.schemaReady,
-        {
-          boosted_until: nextBoostedUntil,
-          last_boosted_at: nowIso,
-        },
-        {
-          method: 'paystack',
-          amount_cents: amount,
-          currency,
-          points_spent: 0,
-          status: 'completed',
-          gateway_reference: reference,
-          boosted_until: nextBoostedUntil,
-        }
-      )
-
-      res.json({ ok: true, boostedUntil: nextBoostedUntil })
-    } catch (err: unknown) {
-      res.status(500).json({
-        ok: false,
-        error: err instanceof Error ? err.message : 'Unable to process Paystack webhook',
-      })
-    }
+  app.post('/api/boost/webhook', (_req: Request, res: Response) => {
+    res.status(410).json({ ok: false, error: 'External payment webhooks are disabled' })
   })
 
   const ALLOWED_EVENT_MUNICIPALITIES = new Set([
@@ -4152,17 +3859,24 @@ async function startServer() {
   })
 
   if (process.env.NODE_ENV !== 'production') {
-    const [{ createServer: createViteServer }, { default: react }, { default: tailwindcss }] =
-      await Promise.all([
-        import('vite'),
-        import('@vitejs/plugin-react'),
-        import('@tailwindcss/vite'),
-      ])
+    const [
+      { createServer: createViteServer },
+      { default: react },
+      { default: tailwindcss },
+      { VitePWA },
+      { pwaOptions },
+    ] = await Promise.all([
+      import('vite'),
+      import('@vitejs/plugin-react'),
+      import('@tailwindcss/vite'),
+      import('vite-plugin-pwa'),
+      import('./pwa.config.ts'),
+    ])
     const vite = await createViteServer({
       configFile: false,
       cacheDir: '/tmp/mopani-vite-cache',
       envPrefix: ['VITE_', 'NEXT_PUBLIC_'],
-      plugins: [react(), tailwindcss()],
+      plugins: [react(), tailwindcss(), VitePWA(pwaOptions)],
       resolve: {
         alias: {
           '@': path.resolve(__dirname, './src'),
@@ -4178,7 +3892,18 @@ async function startServer() {
     app.use(vite.middlewares)
   } else {
     const distDir = path.resolve(__dirname, 'dist')
-    app.use(express.static(distDir))
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('manifest.webmanifest')) {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8')
+            res.setHeader('Cache-Control', 'no-cache')
+          } else if (filePath.endsWith('sw.js') || filePath.endsWith('registerSW.js')) {
+            res.setHeader('Cache-Control', 'no-cache')
+          }
+        },
+      })
+    )
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.join(distDir, 'index.html'))
     })
