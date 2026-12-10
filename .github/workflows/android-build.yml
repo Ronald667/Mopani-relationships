@@ -1,0 +1,106 @@
+name: Build Android App (Capacitor)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: 'Live backend API origin (e.g. https://mopani-relationships.vercel.app)'
+        required: false
+        default: 'https://mopani-relationships.vercel.app'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Build Android APK & AAB
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies
+        run: npm ci || npm install
+
+      - name: Build web bundle for Capacitor
+        env:
+          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || vars.VITE_API_BASE_URL || 'https://mopani-relationships.vercel.app' }}
+        run: npm run build
+
+      - name: Sync Capacitor Android project
+        run: |
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+          chmod +x android/gradlew
+
+      - name: Build Debug APK (ready to install on Android)
+        working-directory: android
+        run: ./gradlew assembleDebug
+
+      - name: Build Release APK & AAB
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/release.keystore
+            export KEYSTORE_FILE="/tmp/release.keystore"
+            ./gradlew assembleRelease bundleRelease
+            rm -f /tmp/release.keystore
+          else
+            ./gradlew bundleRelease
+          fi
+
+      - name: Collect build outputs
+        run: |
+          mkdir -p android-artifacts
+          cp android/app/build/outputs/apk/debug/app-debug.apk android-artifacts/Mopani-Singles-debug.apk
+          if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk android-artifacts/Mopani-Singles-release-signed.apk
+          fi
+          if [ -f android/app/build/outputs/bundle/release/app-release.aab ]; then
+            cp android/app/build/outputs/bundle/release/app-release.aab android-artifacts/Mopani-Singles-release.aab
+          fi
+          ls -lh android-artifacts
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mopani-singles-android-apk
+          path: android-artifacts/*.apk
+          retention-days: 30
+
+      - name: Upload Android AAB artifact (Google Play)
+        uses: actions/upload-artifact@v4
+        with:
+          name: mopani-singles-android-aab
+          path: android-artifacts/*.aab
+          retention-days: 30
+          if-no-files-found: ignore

@@ -507,6 +507,29 @@ function isAllowedPhotoUrl(value: string): boolean {
 
 async function startServer() {
   const app = express()
+  const ALLOWED_CAPACITOR_ORIGINS = new Set([
+    'https://localhost',
+    'http://localhost',
+    'capacitor://localhost',
+    'ionic://localhost',
+  ])
+  app.use('/api', (req, res, next) => {
+    const origin = (req.get('origin') || '').trim()
+    if (origin && ALLOWED_CAPACITOR_ORIGINS.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin)
+      res.setHeader('Vary', 'Origin')
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Admin-Token, X-Auth-Token'
+      )
+      if (req.method === 'OPTIONS') {
+        res.status(204).end()
+        return
+      }
+    }
+    next()
+  })
   const jsonParser5mb = express.json({
     limit: '5mb',
     verify: (req, _res, buf) => {
@@ -3895,7 +3918,7 @@ async function startServer() {
     app.use(
       express.static(distDir, {
         setHeaders: (res, filePath) => {
-          if (filePath.endsWith('manifest.webmanifest')) {
+          if (filePath.endsWith('manifest.json') || filePath.endsWith('manifest.webmanifest')) {
             res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8')
             res.setHeader('Cache-Control', 'no-cache')
           } else if (filePath.endsWith('sw.js') || filePath.endsWith('registerSW.js')) {

@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core'
 import { hasDirectClientSupabase, hydrateSupabaseFromServerConfig, supabase } from './client'
 
 export interface VerifiedEmailUser {
@@ -66,8 +67,16 @@ export async function sendEmailVerificationOtp(email: string): Promise<{
   }
 
   await hydrateSupabaseFromServerConfig()
-  const redirectTo =
-    typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : undefined
+  const nativeOrigin = (
+    (import.meta.env.VITE_API_BASE_URL as string | undefined) || 'https://mopani-relationships.vercel.app'
+  )
+    .trim()
+    .replace(/\/+$/, '')
+  const redirectTo = Capacitor.isNativePlatform()
+    ? nativeOrigin
+    : typeof window !== 'undefined'
+    ? `${window.location.origin}${window.location.pathname}`
+    : undefined
 
   if (hasDirectClientSupabase()) {
     try {
@@ -440,8 +449,16 @@ export async function signInWithGoogle(): Promise<{ ok: boolean; error?: string 
       error: 'Google Sign-In requires Supabase direct client configuration.',
     }
   }
-  const redirectTo =
-    typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : undefined
+  const nativeOrigin = (
+    (import.meta.env.VITE_API_BASE_URL as string | undefined) || 'https://mopani-relationships.vercel.app'
+  )
+    .trim()
+    .replace(/\/+$/, '')
+  const redirectTo = Capacitor.isNativePlatform()
+    ? nativeOrigin
+    : typeof window !== 'undefined'
+    ? `${window.location.origin}${window.location.pathname}`
+    : undefined
 
   try {
     const { error } = await supabase.auth.signInWithOAuth({
