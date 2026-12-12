@@ -5,6 +5,7 @@ export const pwaOptions: Partial<VitePWAOptions> = {
   injectRegister: 'auto',
   includeAssets: [
     'manifest.json',
+    'assets/aistudio/IMG_20261211_131935_6f4056a4.jpg',
     'favicon.svg',
     'apple-touch-icon.png',
     'pwa-192x192.png',
