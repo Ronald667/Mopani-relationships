@@ -379,6 +379,12 @@ export async function uploadDataUrlToSupabase(
   return result
 }
 
+export function isSupabasePublicStorageUrl(url: string): boolean {
+  const trimmed = (url || '').trim()
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return false
+  return trimmed.includes(`/storage/v1/object/public/${SUPABASE_PROFILES_BUCKET}/`)
+}
+
 export async function deleteStorageFileByUrl(publicUrl: string): Promise<void> {
   if (!publicUrl) return
 

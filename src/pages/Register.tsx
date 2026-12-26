@@ -1,5 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { ImageCropperModal } from '@/components/ImageCropperModal'
+import {
+  ProfilePhotoUploader,
+  type PhotoSyncState,
+  type PhotoUploadStatus,
+} from '@/components/ProfilePhotoUploader'
 import { BackButton } from '@/components/BackButton'
 import { SupabaseDiagnosticAlert } from '@/components/SupabaseDiagnosticAlert'
 import { RestoreProfileModal } from '@/components/RestoreProfileModal'
@@ -14,6 +18,7 @@ import {
   verifyEmailOtpCode,
 } from '@/lib/supabase'
 import {
+  isSupabasePublicStorageUrl,
   uploadDataUrlToSupabase,
   uploadProfilePhotoBlob,
 } from '@/lib/supabase/storage'
@@ -72,12 +77,19 @@ const initialFormState = {
   verificationChoice: 'later' as VerificationChoice,
 }
 
-type RegistrationFormState = typeof initialFormState
+type RegistrationFormState = typeof initialFormState & {
+  draft_id?: string
+}
 
 function savePendingDraft(form: RegistrationFormState): void {
   try {
     const { password: _pw, confirmPassword: _cpw, ...safeDraft } = form
-    sessionStorage.setItem(PENDING_DRAFT_KEY, JSON.stringify(safeDraft))
+    // Avoid exceeding mobile sessionStorage quota with large inline data URLs
+    const draftToSave =
+      safeDraft.photo_url && safeDraft.photo_url.startsWith('data:')
+        ? { ...safeDraft, photo_url: '' }
+        : safeDraft
+    sessionStorage.setItem(PENDING_DRAFT_KEY, JSON.stringify(draftToSave))
   } catch {
     // ignore storage quota errors
   }
@@ -114,12 +126,23 @@ export function Register({
   onBack: () => void
   authLinkStatus?: { verified: boolean; email?: string; error?: string } | null
 }) {
-  const [form, setForm] = useState<RegistrationFormState>(() => loadPendingDraft() || initialFormState)
+  const [draftProfileId] = useState<string>(() => {
+    const draft = loadPendingDraft()
+    return draft?.draft_id || generateProfileId()
+  })
+  const [form, setForm] = useState<RegistrationFormState>(() => {
+    const draft = loadPendingDraft()
+    return draft
+      ? { ...draft, draft_id: draft.draft_id || draftProfileId }
+      : { ...initialFormState, draft_id: draftProfileId }
+  })
   const [photoBlob, setPhotoBlob] = useState<Blob | null>(null)
+  const [photoUploadStatus, setPhotoUploadStatus] = useState<PhotoUploadStatus>(() =>
+    form.photo_url && isSupabasePublicStorageUrl(form.photo_url) ? 'synced' : 'idle'
+  )
   const [existingProfile, setExistingProfile] = useState<Profile | null>(
     () => getMyProfiles()[0] || null
   )
-  const [cropperOpen, setCropperOpen] = useState(false)
 
   const [step, setStep] = useState<'details' | 'verify' | 'complete'>('details')
   const [otpCode, setOtpCode] = useState('')
@@ -165,9 +188,16 @@ export function Register({
       setErrorMsg('')
       setSyncNotice('')
       try {
-        const profileId = generateProfileId()
+        const profileId = sourceForm.draft_id || draftProfileId || generateProfileId()
 
-        const uploadResult = sourceBlob
+        const alreadySyncedPublicUrl = isSupabasePublicStorageUrl(sourceForm.photo_url)
+        const uploadResult = alreadySyncedPublicUrl
+          ? {
+              url: sourceForm.photo_url,
+              storedInSupabase: true,
+              error: undefined,
+            }
+          : sourceBlob
           ? await uploadProfilePhotoBlob(sourceBlob, profileId)
           : await uploadDataUrlToSupabase(sourceForm.photo_url, 'profiles', `${profileId}.jpg`)
 
@@ -236,7 +266,7 @@ export function Register({
         setSubmitting(false)
       }
     },
-    []
+    [draftProfileId]
   )
 
   const publishUnverifiedProfile = useCallback(
@@ -249,9 +279,16 @@ export function Register({
       setErrorMsg('')
       setSyncNotice('')
       try {
-        const profileId = generateProfileId()
+        const profileId = sourceForm.draft_id || draftProfileId || generateProfileId()
 
-        const uploadResult = sourceBlob
+        const alreadySyncedPublicUrl = isSupabasePublicStorageUrl(sourceForm.photo_url)
+        const uploadResult = alreadySyncedPublicUrl
+          ? {
+              url: sourceForm.photo_url,
+              storedInSupabase: true,
+              error: undefined,
+            }
+          : sourceBlob
           ? await uploadProfilePhotoBlob(sourceBlob, profileId)
           : await uploadDataUrlToSupabase(sourceForm.photo_url, 'profiles', `${profileId}.jpg`)
 
@@ -316,7 +353,7 @@ export function Register({
         setSubmitting(false)
       }
     },
-    []
+    [draftProfileId]
   )
 
   useEffect(() => {
@@ -367,16 +404,37 @@ export function Register({
     }
   }, [authLinkStatus, publishVerifiedProfile])
 
-  const handleCropComplete = (croppedBase64: string, blob?: Blob) => {
-    setForm((prev) => ({ ...prev, photo_url: croppedBase64 }))
-    setPhotoBlob(blob || null)
-    setErrorMsg('')
-  }
+  const handlePhotoSyncChange = useCallback(
+    (state: PhotoSyncState) => {
+      setPhotoUploadStatus(state.status)
+      setPhotoBlob(state.blob)
+      setForm((prev) => {
+        const next: RegistrationFormState = {
+          ...prev,
+          draft_id: prev.draft_id || draftProfileId,
+          photo_url: state.photoUrl,
+        }
+        if (state.storedInSupabase && state.photoUrl) {
+          savePendingDraft(next)
+        } else if (state.status === 'idle' && !state.photoUrl && loadPendingDraft()?.photo_url) {
+          savePendingDraft(next)
+        }
+        return next
+      })
+      if (state.status !== 'idle') {
+        setErrorMsg('')
+      }
+    },
+    [draftProfileId]
+  )
 
   const validateDetailsStep = (): string | null => {
     if (form.age < 18) return 'You must be 18+ to register.'
     if (!form.consent_popia) return 'POPIA consent is required.'
-    if (!form.photo_url) return 'Please upload and crop a profile photo.'
+    if (photoUploadStatus === 'compressing' || photoUploadStatus === 'uploading') {
+      return 'Please wait a moment while your profile photo finishes compressing and uploading.'
+    }
+    if (!form.photo_url) return 'Please select a profile photo from your gallery or camera.'
 
     const cleanEmail = form.email.trim().toLowerCase()
     if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
@@ -423,7 +481,7 @@ export function Register({
       return
     }
 
-    savePendingDraft({ ...form, email: cleanEmail })
+    savePendingDraft({ ...form, draft_id: form.draft_id || draftProfileId, email: cleanEmail })
 
     // If this email was already verified in the current session via confirmation link or Google
     const existingToken = getVerifiedAuthToken(cleanEmail)
@@ -855,42 +913,12 @@ export function Register({
           </form>
         ) : (
           <form onSubmit={handleContinueToVerification} className="space-y-5">
-            <div className="flex flex-col items-center justify-center bg-rose-50/50 border-2 border-dashed border-rose-200 rounded-2xl p-6 text-center">
-              {form.photo_url ? (
-                <div className="relative mb-3">
-                  <img
-                    src={form.photo_url}
-                    alt="Profile Preview"
-                    className="w-28 h-28 rounded-full object-cover border-4 border-rose-600 shadow-md"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setCropperOpen(true)}
-                    className="absolute bottom-0 right-0 bg-gray-900 text-white p-1.5 rounded-full shadow-md text-xs hover:bg-black"
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ) : (
-                <div
-                  onClick={() => setCropperOpen(true)}
-                  className="w-24 h-24 rounded-full bg-rose-100 flex items-center justify-center text-rose-700 mb-3 cursor-pointer hover:bg-rose-200 transition shadow-inner"
-                >
-                  <Camera className="w-8 h-8" />
-                </div>
-              )}
-              <p className="text-sm font-bold text-gray-800">Profile Picture (Required)</p>
-              <p className="text-xs text-gray-500 mb-3">
-                Cropped square (max 500×500 px) and uploaded to Supabase &apos;profiles&apos; bucket
-              </p>
-              <button
-                type="button"
-                onClick={() => setCropperOpen(true)}
-                className="min-h-[44px] bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold px-4 py-2 rounded-xl shadow-sm transition flex items-center gap-1.5"
-              >
-                <Camera className="w-3.5 h-3.5" /> {form.photo_url ? 'Change & Crop Photo' : 'Upload & Crop Photo'}
-              </button>
-            </div>
+            <ProfilePhotoUploader
+              profileId={form.draft_id || draftProfileId}
+              value={form.photo_url}
+              onChange={handlePhotoSyncChange}
+              disabled={sendingOtp || submitting}
+            />
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
@@ -1196,11 +1224,20 @@ export function Register({
 
             <button
               type="submit"
-              disabled={sendingOtp || submitting}
+              disabled={
+                sendingOtp ||
+                submitting ||
+                photoUploadStatus === 'compressing' ||
+                photoUploadStatus === 'uploading'
+              }
               className="w-full min-h-[48px] bg-rose-700 hover:bg-rose-800 text-white font-bold py-3.5 rounded-2xl shadow-lg transition flex items-center justify-center gap-2 text-sm disabled:opacity-60"
             >
               <UserPlus className="w-4 h-4" />
-              {sendingOtp
+              {photoUploadStatus === 'compressing'
+                ? 'Compressing Profile Photo...'
+                : photoUploadStatus === 'uploading'
+                ? 'Syncing Photo to Supabase...'
+                : sendingOtp
                 ? 'Sending Verification Email...'
                 : submitting
                 ? 'Publishing Profile...'
@@ -1213,12 +1250,6 @@ export function Register({
           </form>
         )}
       </div>
-
-      <ImageCropperModal
-        isOpen={cropperOpen}
-        onClose={() => setCropperOpen(false)}
-        onCropComplete={handleCropComplete}
-      />
 
       <RestoreProfileModal
         isOpen={restoreModalOpen}

@@ -10,18 +10,25 @@ import {
   Image as ImageIcon,
   AlertCircle,
 } from 'lucide-react'
-import { getCroppedResizedImage, MAX_PROFILE_IMAGE_SIZE } from '@/utils/cropImage'
+import {
+  getCroppedResizedImage,
+  isSupportedImageFile,
+  MAX_GALLERY_FILE_BYTES,
+  MAX_PROFILE_IMAGE_SIZE,
+} from '@/utils/cropImage'
 
 interface ImageCropperModalProps {
   isOpen: boolean
   onClose: () => void
   onCropComplete: (croppedBase64: string, croppedBlob?: Blob) => void
+  initialImageSrc?: string | null
 }
 
 export function ImageCropperModal({
   isOpen,
   onClose,
   onCropComplete,
+  initialImageSrc = null,
 }: ImageCropperModalProps) {
   const [imageSrc, setImageSrc] = useState<string | null>(null)
   const [crop, setCrop] = useState<Point>({ x: 0, y: 0 })
@@ -52,8 +59,16 @@ export function ImageCropperModal({
       setCroppedAreaPixels(null)
       setProcessing(false)
       setErrorMsg('')
+    } else if (initialImageSrc) {
+      cleanupObjectUrl()
+      setImageSrc(initialImageSrc)
+      setCrop({ x: 0, y: 0 })
+      setZoom(1)
+      setRotation(0)
+      setCroppedAreaPixels(null)
+      setErrorMsg('')
     }
-  }, [isOpen, cleanupObjectUrl])
+  }, [isOpen, initialImageSrc, cleanupObjectUrl])
 
   useEffect(() => {
     return () => {
@@ -67,13 +82,13 @@ export function ImageCropperModal({
     e.target.value = ''
     if (!file) return
 
-    if (!file.type.startsWith('image/')) {
+    if (!isSupportedImageFile(file)) {
       setErrorMsg('Please select a valid image file (JPG, PNG, or WebP).')
       return
     }
 
-    if (file.size > 20 * 1024 * 1024) {
-      setErrorMsg('Image file must be 20 MB or smaller.')
+    if (file.size > MAX_GALLERY_FILE_BYTES) {
+      setErrorMsg('Image file must be 25 MB or smaller.')
       return
     }
 
